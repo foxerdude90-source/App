@@ -141,6 +141,8 @@ dependencies {
   implementation(libs.mlkit.subject.segmentation)
   implementation(libs.youtubedl.library)
   implementation(libs.youtubedl.ffmpeg)
+  implementation(libs.ads.mobile.sdk)
+  implementation(libs.user.messaging.platform)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

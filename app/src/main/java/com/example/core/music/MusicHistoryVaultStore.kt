@@ -68,6 +68,7 @@ object MusicHistoryVaultStore {
                             detectedAtEpochMs = o.optLong("detectedAtEpochMs", System.currentTimeMillis()),
                             sourceLabel = o.optString("sourceLabel"),
                             sourceUrl = o.optString("sourceUrl").takeIf { it.isNotBlank() },
+                            chromaprintSignature = o.optString("chromaprintSignature").takeIf { it.isNotBlank() },
                         ),
                     )
                 }
@@ -109,6 +110,7 @@ object MusicHistoryVaultStore {
                     put("detectedAtEpochMs", s.detectedAtEpochMs)
                     put("sourceLabel", s.sourceLabel)
                     put("sourceUrl", s.sourceUrl.orEmpty())
+                    put("chromaprintSignature", s.chromaprintSignature.orEmpty())
                 },
             )
         }
@@ -146,6 +148,7 @@ object MusicHistoryVaultStore {
                     put("detectedAtEpochMs", s.detectedAtEpochMs)
                     put("sourceLabel", s.sourceLabel)
                     put("sourceUrl", s.sourceUrl.orEmpty())
+                    put("chromaprintSignature", s.chromaprintSignature.orEmpty())
                 },
             )
         }
@@ -166,6 +169,10 @@ object MusicHistoryVaultStore {
                     val o = arr.optJSONObject(i) ?: continue
                     val hashesPacked = o.optString("hashesPacked", "")
                     val hashes = unpackHashes(hashesPacked)
+                    val cpSig = o.optString("chromaprintSignature").takeIf { it.isNotBlank() }
+                    val cpSubs = if (cpSig != null) {
+                        ChromaprintEngine.decodeAcoustIdFingerprint(cpSig).toList()
+                    } else emptyList()
                     add(
                         VaultTrackEntry(
                             id = o.optString("id"),
@@ -175,6 +182,8 @@ object MusicHistoryVaultStore {
                             sampleRateHz = o.optInt("sampleRateHz", 11025),
                             createdAtEpochMs = o.optLong("createdAtEpochMs", System.currentTimeMillis()),
                             hashes = hashes,
+                            chromaprintSignature = cpSig,
+                            chromaprintSubfingerprints = cpSubs,
                         ),
                     )
                 }
@@ -210,6 +219,11 @@ object MusicHistoryVaultStore {
                     put("sampleRateHz", t.sampleRateHz)
                     put("createdAtEpochMs", t.createdAtEpochMs)
                     put("hashesPacked", packHashes(t.hashes))
+                    val encodedCp = t.chromaprintSignature?.takeIf { it.isNotBlank() }
+                        ?: if (t.chromaprintSubfingerprints.isNotEmpty()) {
+                            ChromaprintEngine.encodeAcoustIdFingerprint(t.chromaprintSubfingerprints.toIntArray())
+                        } else ""
+                    put("chromaprintSignature", encodedCp)
                 },
             )
         }

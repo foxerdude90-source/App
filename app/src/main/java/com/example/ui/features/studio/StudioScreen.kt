@@ -75,6 +75,7 @@ import com.example.R
 import com.example.core.media.EngineUpdateOutcome
 import com.example.core.media.EngineUpdateResult
 import com.example.core.media.MediaStoreSaver
+import com.example.ui.components.AdaptiveBannerAdSlot
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioProgressBanner
@@ -386,6 +387,13 @@ private fun ProLabHubGrid(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
+        // #1 Featured Hero Tool: Song & Music Detector (Immediately visible above the fold!)
+        item {
+            FeaturedMusicDetectorCard(
+                onClick = { onSelectTool(StudioToolId.MUSIC_DETECTOR) },
+            )
+        }
+
         // Media Engine Updater Card (yt-dlp Nightly Channel)
         item {
             EngineUpdaterCard(
@@ -399,13 +407,6 @@ private fun ProLabHubGrid(
         item {
             FeaturedMapsToolCard(
                 onClick = { onSelectTool(StudioToolId.MAPS) },
-            )
-        }
-
-        // Featured Song & Music Detector Launcher Card
-        item {
-            FeaturedMusicDetectorCard(
-                onClick = { onSelectTool(StudioToolId.MUSIC_DETECTOR) },
             )
         }
 
@@ -440,6 +441,13 @@ private fun ProLabHubGrid(
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
+        }
+
+        // Quiet Bottom Footer Banner Space (collapses to 0dp when unavailable)
+        item {
+            AdaptiveBannerAdSlot(
+                modifier = Modifier.padding(top = 12.dp, bottom = 4.dp),
+            )
         }
     }
 }
@@ -762,26 +770,28 @@ private fun FeaturedMusicDetectorCard(
             .clickable(onClick = onClick),
         color = StudioWhite,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.25.dp, ClipperEmerald.copy(alpha = 0.45f)),
+        border = BorderStroke(1.5.dp, ClipperEmerald.copy(alpha = 0.55f)),
+        shadowElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .background(ClipperEmeraldSoft.copy(alpha = 0.35f))
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
                 modifier = Modifier
                     .size(48.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(ClipperEmeraldSoft),
+                    .background(ClipperEmerald),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = Icons.Outlined.MusicNote,
                     contentDescription = StudioToolId.MUSIC_DETECTOR.title,
-                    tint = ClipperEmerald,
+                    tint = StudioWhite,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -791,31 +801,52 @@ private fun FeaturedMusicDetectorCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = StudioToolId.MUSIC_DETECTOR.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = InkObsidian,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     Surface(
-                        color = ClipperEmeraldSoft,
+                        color = ClipperEmerald.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(6.dp),
                     ) {
                         Text(
-                            text = "2–4s DSP",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            text = "MUSIC ID",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                            ),
                             color = ClipperEmerald,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
                 }
                 Text(
-                    text = "Identify songs from live mic, social links or noisy 2–4s clips with spectral denoise, vocal/instrumental isolator, BPM/Key, synced lyrics & offline vault.",
+                    text = "Offline Chromaprint, live mic, social links & 2–4s noisy clips with album art, lyrics & BPM.",
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSlate,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ClipperEmerald,
+                    contentColor = StudioWhite,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("studio_open_music_detector_button"),
+            ) {
+                Text(
+                    text = "Open",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                 )
             }
         }

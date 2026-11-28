@@ -928,7 +928,182 @@ class ClipperCoreMathTests {
         assertEquals("MP4A", audioFiles[0].codec)
         assertEquals(128, audioFiles[0].bitrateKbps)
     }
+
+    @Test
+    fun chromaprintEngine_encodesDecodesAcoustIdRoundTripAndMatchesNoisySnippetOffline() {
+        val sr = 16000
+        val trackDurSec = 12
+        val reference = FloatArray(sr * trackDurSec) { i ->
+            val t = i.toDouble() / sr
+            // Evolving multi-chord harmonic progression so Chromaprint chroma transitions are unique
+            val rootHz = when ((t / 1.5).toInt() % 6) {
+                0 -> 261.63 // C4
+                1 -> 293.66 // D4
+                2 -> 349.23 // F4
+                3 -> 392.00 // G4
+                4 -> 440.00 // A4
+                else -> 329.63 // E4
+            }
+            val fifth = rootHz * 1.4983
+            val third = rootHz * 1.2599
+            val hi = rootHz * 2.0
+            (0.38 * kotlin.math.sin(2.0 * kotlin.math.PI * rootHz * t) +
+                0.28 * kotlin.math.sin(2.0 * kotlin.math.PI * third * t) +
+                0.24 * kotlin.math.sin(2.0 * kotlin.math.PI * fifth * t) +
+                0.15 * kotlin.math.sin(2.0 * kotlin.math.PI * hi * t)).toFloat()
+        }
+
+        val refFp = com.example.core.music.ChromaprintEngine.computeFingerprint(reference, sr)
+        assertTrue("Expected >= 40 Chromaprint frames, got ${refFp.frameCount}", refFp.frameCount >= 40)
+        assertTrue("Expected non-empty AcoustID Base64 signature", refFp.encodedSignature.length > 20)
+
+        // Exact bit-for-bit AcoustID v1 compression round-trip check
+        val decoded = com.example.core.music.ChromaprintEngine.decodeAcoustIdFingerprint(refFp.encodedSignature)
+        assertEquals(refFp.subfingerprints.size, decoded.size)
+        for (idx in refFp.subfingerprints.indices) {
+            assertEquals("Mismatch at subfingerprint #$idx", refFp.subfingerprints[idx], decoded[idx])
+        }
+
+        // Extract a 3.6-second snippet starting at t = 4.5s with additive noise
+        val rng = java.util.Random(42L)
+        val startIdx = (4.5f * sr).toInt()
+        val sliceLen = (3.6f * sr).toInt()
+        val noisySnippet = FloatArray(sliceLen) { i ->
+            reference[startIdx + i] + (rng.nextFloat() * 2f - 1f) * 0.05f
+        }
+        val queryFp = com.example.core.music.ChromaprintEngine.computeFingerprint(noisySnippet, sr)
+        val match = com.example.core.music.ChromaprintEngine.matchSubfingerprints(
+            query = queryFp.subfingerprints,
+            reference = refFp.subfingerprints,
+            maxBer = 0.28f,
+        )
+        assertTrue("Expected offline Chromaprint match for noisy 3.6s clip", match != null)
+        assertTrue("Expected low BER (<0.20), got ${match!!.bitErrorRate}", match.bitErrorRate < 0.20f)
+        assertEquals(4.5f, match.offsetSec, 0.55f)
+        assertTrue("Expected similarity >= 75%, got ${match.similarityPercent}", match.similarityPercent >= 75)
+
+        // Verify offline vault lookup via encoded AcoustID signature (without raw array passed in)
+        val vaultTrack = com.example.core.music.VaultTrackEntry(
+            id = "cp_track_1",
+            title = "Harmonic Progression Offline",
+            artist = "Chromaprint Lab",
+            durationSec = trackDurSec.toFloat(),
+            sampleRateHz = 11025,
+            createdAtEpochMs = 1L,
+            hashes = emptyList(),
+            chromaprintSignature = refFp.encodedSignature,
+        )
+        val vaultHit = com.example.core.music.ChromaprintEngine.matchAgainstVault(
+            querySubfingerprints = queryFp.subfingerprints,
+            vaultTracks = listOf(vaultTrack),
+        )
+        assertTrue("Expected vault hit decoded from AcoustID signature", vaultHit != null)
+        assertEquals("Harmonic Progression Offline", vaultHit!!.entry.title)
+    }
+
+    @Test
+    fun mapGestureArbitrator_blocksZoomDuringPanAndEnforcesNorthLock() {
+        val arb = com.example.core.maps.MapGestureArbitrator(
+            panSlopPx = 16f,
+            pinchActivationSlopPx = 22f,
+            pinchBreakoutSlopPx = 44f,
+        )
+
+        // 1. Touch down -> IDLE, zoom & rotate allowed when not North-locked
+        val pDown = arb.onFirstPointerDown(100f, 100f, isNorthLocked = false, doubleTapSaveEnabled = false)
+        assertEquals(com.example.core.maps.MapGesturePhase.IDLE, pDown.phase)
+        assertTrue(pDown.zoomEnabled)
+        assertTrue(pDown.rotateEnabled)
+
+        // 2. Single-finger drag past panSlopPx -> PANNING locks out zoom & double-tap zoom
+        val pPan = arb.onSingleFingerMove(150f, 110f, isNorthLocked = false, doubleTapSaveEnabled = false)
+        assertEquals(com.example.core.maps.MapGesturePhase.PANNING, pPan.phase)
+        assertTrue(pPan.scrollEnabled)
+        assertFalse("Zoom must be blocked while actively panning", pPan.zoomEnabled)
+        assertFalse("Double-tap zoom must be blocked while actively panning", pPan.doubleTapZoomEnabled)
+        assertFalse("Rotate must be blocked while actively panning", pPan.rotateEnabled)
+
+        // 3. Incidental 2nd-finger touch with tiny span change (< breakout slop) keeps zoom blocked!
+        arb.onAdditionalPointerDown(spanPx = 200f, activePointerCount = 2, isNorthLocked = false, doubleTapSaveEnabled = false)
+        val pJitter = arb.onMultiPointerMove(spanPx = 215f, activePointerCount = 2, isNorthLocked = false, doubleTapSaveEnabled = false)
+        assertEquals(com.example.core.maps.MapGesturePhase.PANNING, pJitter.phase)
+        assertFalse(pJitter.zoomEnabled)
+
+        // 4. Deliberate pinch spread past breakout slop -> switches cleanly to PINCH_ZOOMING (rotate stays locked)
+        val pPinch = arb.onMultiPointerMove(spanPx = 270f, activePointerCount = 2, isNorthLocked = false, doubleTapSaveEnabled = false)
+        assertEquals(com.example.core.maps.MapGesturePhase.PINCH_ZOOMING, pPinch.phase)
+        assertTrue(pPinch.zoomEnabled)
+        assertFalse("Rotate stays disabled while pinch-zooming", pPinch.rotateEnabled)
+
+        // 5. Release all pointers with North-Lock enabled -> IDLE, zoom restored, rotate STRICTLY disabled
+        val pEndedLocked = arb.onGestureEnded(isNorthLocked = true, doubleTapSaveEnabled = false)
+        assertEquals(com.example.core.maps.MapGesturePhase.IDLE, pEndedLocked.phase)
+        assertTrue(pEndedLocked.zoomEnabled)
+        assertFalse("Rotate must remain disabled when North-Lock is ON", pEndedLocked.rotateEnabled)
+    }
+
+    @Test
+    fun downloadAdGateTracker_triggersRewardedAdEveryTwoDistinctUrlsAndDeduplicatesTrackingParams() {
+        // Verify exact production AdMob IDs for Clipper
+        assertEquals("ca-app-pub-4337805257173857~7317144311", com.example.core.ads.AdMobConfig.APP_ID)
+        assertEquals("ca-app-pub-4337805257173857/8085807211", com.example.core.ads.AdMobConfig.PROD_BANNER_AD_UNIT_ID)
+        assertEquals("ca-app-pub-4337805257173857/9945683791", com.example.core.ads.AdMobConfig.PROD_REWARDED_AD_UNIT_ID)
+        assertEquals(2, com.example.core.ads.AdMobConfig.DOWNLOADS_PER_REWARDED_AD)
+
+        var persisted = emptySet<String>()
+        val tracker = com.example.core.ads.DownloadAdGateTracker(
+            maxFreeDistinctDownloads = 2,
+            persistLoad = { persisted },
+            persistSave = { persisted = it },
+        )
+
+        val video1 = "https://www.instagram.com/reel/ABC123/?igsh=xyz111"
+        val video1SameDifferentTracking = "https://instagram.com/reel/ABC123?utm_source=ig_web_copy_link"
+        val video2 = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&si=share123"
+        val video3 = "https://www.youtube.com/watch?v=9bZkp7q19f0"
+        val video4 = "https://www.tiktok.com/@creator/video/71234567890"
+        val video5 = "https://www.tiktok.com/@creator/video/79876543210"
+
+        // Video #1 -> allowed, count = 1
+        assertFalse(tracker.requiresRewardedAdFor(video1))
+        tracker.recordDistinctDownload(video1)
+        assertEquals(1, tracker.distinctDownloadsInCurrentCycle())
+
+        // Re-downloading Video #1 with different tracking query params -> NOT double-counted!
+        assertFalse(tracker.requiresRewardedAdFor(video1SameDifferentTracking))
+        tracker.recordDistinctDownload(video1SameDifferentTracking)
+        assertEquals(1, tracker.distinctDownloadsInCurrentCycle())
+
+        // Video #2 (different URL) -> allowed, count = 2 (cycle now full)
+        assertFalse(tracker.requiresRewardedAdFor(video2))
+        tracker.recordDistinctDownload(video2)
+        assertEquals(2, tracker.distinctDownloadsInCurrentCycle())
+        assertTrue(tracker.isCycleFull())
+
+        // Re-downloading Video #2 in another quality -> still allowed without ad
+        assertFalse(tracker.requiresRewardedAdFor(video2))
+
+        // Video #3 (3rd distinct URL after 2 downloads) -> MUST trigger Rewarded Ad!
+        assertTrue(tracker.requiresRewardedAdFor(video3))
+
+        // User completes Rewarded Ad -> resets cycle cleanly to 0
+        tracker.onRewardedAdCompleted()
+        assertEquals(0, tracker.distinctDownloadsInCurrentCycle())
+        assertTrue(persisted.isEmpty())
+
+        // Video #3 and Video #4 proceed freely in new 2-download cycle
+        assertFalse(tracker.requiresRewardedAdFor(video3))
+        tracker.recordDistinctDownload(video3)
+        assertFalse(tracker.requiresRewardedAdFor(video4))
+        tracker.recordDistinctDownload(video4)
+        assertEquals(2, tracker.distinctDownloadsInCurrentCycle())
+
+        // Video #5 triggers Rewarded Ad again (repeats every 2 distinct downloads)
+        assertTrue(tracker.requiresRewardedAdFor(video5))
+    }
 }
+
+
 
 
 

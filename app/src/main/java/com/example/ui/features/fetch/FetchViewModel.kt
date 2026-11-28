@@ -1,9 +1,12 @@
 package com.example.ui.features.fetch
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.ads.AdMobManager
+import com.example.core.ads.DownloadAdGateTracker
 import com.example.core.media.BatchItemStatus
 import com.example.core.media.BatchQualityPreset
 import com.example.core.media.BatchQueueHelper
@@ -39,6 +42,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+
+enum class PendingDownloadAction {
+    SINGLE,
+    BATCH,
+}
 
 data class FetchUiState(
     val mode: FetchWorkspaceMode = FetchWorkspaceMode.SINGLE,
@@ -76,6 +84,7 @@ data class FetchUiState(
     val songDetectionNotice: String? = null,
     val isPlayingInlineSongPreview: Boolean = false,
     val showInlineLyrics: Boolean = false,
+    val showRewardedUnlockPrompt: Boolean = false,
 )
 
 class FetchViewModel(application: Application) : AndroidViewModel(application) {
@@ -84,6 +93,11 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         FetchUiState(hasSavedCookies = CookieSessionManager.hasSavedCookies(application)),
     )
     val uiState: StateFlow<FetchUiState> = _uiState.asStateFlow()
+
+    private val downloadAdGate = DownloadAdGateTracker.fromPreferences(
+        application.getSharedPreferences("clipper_dl_session_prefs", Context.MODE_PRIVATE),
+    )
+    private var pendingRewardedAction: PendingDownloadAction? = null
 
     private val localInspector = DirectMediaFetcher()
     private var activeJob: Job? = null
@@ -386,6 +400,88 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Identifies the song directly from a freshly downloaded or extracted local media file
+     * using offline Chromaprint / AcoustID fingerprinting + acoustic recognition.
+     */
+    fun identifySongFromSavedDownload() {
+        val saved = _uiState.value.savedResult ?: return
+        stopInlineSongPreview()
+        activeSongScanJob?.cancel()
+        activeSongScanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isDetectingSong = true,
+                    songDetectionStatus = "Decoding downloaded audio track for Chromaprint scan...",
+                    songDetectionNotice = null,
+                )
+            }
+            try {
+                val decoded = AudioPcmDecoder.decodeToPcm(
+                    context = getApplication(),
+                    uri = saved.uri,
+                    startMs = 0L,
+                    maxDurationMs = 20_000L,
+                )
+                if (decoded == null || !decoded.audioInfo.hasAudioTrack || decoded.left.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isDetectingSong = false,
+                            songDetectionStatus = "",
+                            songDetectionNotice = "No audio file detected in ${saved.displayName}.",
+                        )
+                    }
+                    return@launch
+                }
+                val meta = _uiState.value.metadata
+                val candidates = if (meta != null) {
+                    MusicRecognitionApiClient.extractMusicCandidatesFromMetadata(
+                        videoTitle = meta.title,
+                        uploader = meta.uploader,
+                        embeddedTrack = meta.embeddedTrack,
+                        embeddedArtist = meta.embeddedArtist,
+                        description = meta.description,
+                    )
+                } else emptyList()
+                val vault = MusicHistoryVaultStore.loadVault(getApplication())
+                val result = MusicRecognitionApiClient.recognizeFromPcm(
+                    left = decoded.left,
+                    right = decoded.right,
+                    sampleRateHz = decoded.sampleRateHz,
+                    filterMode = AudioDspFilterMode.CLEAN_DENOISE,
+                    vaultTracks = vault,
+                    sourceLabel = saved.displayName,
+                    sourceUrl = meta?.sourceUrl,
+                    metadataFallbackCandidates = candidates,
+                    onStatus = { s -> _uiState.update { it.copy(songDetectionStatus = s) } },
+                )
+                result.primarySong?.let { song ->
+                    MusicHistoryVaultStore.saveSongToHistory(getApplication(), song)
+                }
+                _uiState.update {
+                    it.copy(
+                        isDetectingSong = false,
+                        songDetectionStatus = "",
+                        detectedSong = result.primarySong ?: it.detectedSong,
+                        detectedSongTelemetry = result.telemetry,
+                        songDetectionNotice = if (result.primarySong == null) result.diagnosticMessage else null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isDetectingSong = false, songDetectionStatus = "") }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isDetectingSong = false,
+                        songDetectionStatus = "",
+                        songDetectionNotice = t.message?.take(160) ?: "Could not fingerprint downloaded audio.",
+                    )
+                }
+            }
+        }
+    }
+
     fun selectBestAudioAndDownload() {
         val meta = _uiState.value.metadata ?: return
         val audioOpt = meta.qualities.firstOrNull { it.trackType == QualityTrackType.AUDIO } ?: return
@@ -452,7 +548,35 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
     }
 
-    fun startDownload() {
+    fun dismissRewardedUnlockPrompt() {
+        pendingRewardedAction = null
+        _uiState.update { it.copy(showRewardedUnlockPrompt = false) }
+    }
+
+    fun onRewardedAdEarnedAndProceed() {
+        val action = pendingRewardedAction
+        pendingRewardedAction = null
+        downloadAdGate.onRewardedAdCompleted()
+        _uiState.update { it.copy(showRewardedUnlockPrompt = false) }
+        when (action) {
+            PendingDownloadAction.SINGLE -> startDownload(bypassAdGate = true)
+            PendingDownloadAction.BATCH -> startBatchQueue(bypassAdGate = true)
+            null -> Unit
+        }
+    }
+
+    fun onRewardedAdUnavailableProceed() {
+        val action = pendingRewardedAction
+        pendingRewardedAction = null
+        _uiState.update { it.copy(showRewardedUnlockPrompt = false) }
+        when (action) {
+            PendingDownloadAction.SINGLE -> startDownload(bypassAdGate = true)
+            PendingDownloadAction.BATCH -> startBatchQueue(bypassAdGate = true)
+            null -> Unit
+        }
+    }
+
+    fun startDownload(bypassAdGate: Boolean = false) {
         val current = _uiState.value
         val metadata = current.metadata
         val quality = current.selectedQuality
@@ -461,6 +585,16 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         if (url.isBlank() || quality == null) {
             _uiState.update { it.copy(errorMessage = "Fetch media info and choose a quality first.") }
             return
+        }
+
+        if (!bypassAdGate && downloadAdGate.requiresRewardedAdFor(url)) {
+            if (AdMobManager.isRewardedAdReady()) {
+                pendingRewardedAction = PendingDownloadAction.SINGLE
+                _uiState.update { it.copy(showRewardedUnlockPrompt = true) }
+                return
+            } else {
+                AdMobManager.preloadRewardedAd()
+            }
         }
 
         activeJob?.cancel()
@@ -496,6 +630,10 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     },
                 )
+                downloadAdGate.recordDistinctDownload(url)
+                if (downloadAdGate.isCycleFull()) {
+                    AdMobManager.preloadRewardedAd()
+                }
                 _uiState.update {
                     it.copy(
                         isDownloading = false,
@@ -741,7 +879,7 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(batchItems = emptyList(), batchNotice = null) }
     }
 
-    fun startBatchQueue() {
+    fun startBatchQueue(bypassAdGate: Boolean = false) {
         if (_uiState.value.isBatchRunning) return
 
         // Promote any previously cancelled items back to QUEUED so pressing Start resumes them
@@ -764,7 +902,16 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        if (_uiState.value.batchItems.none { it.status == BatchItemStatus.QUEUED }) return
+        val firstQueued = _uiState.value.batchItems.firstOrNull { it.status == BatchItemStatus.QUEUED } ?: return
+        if (!bypassAdGate && downloadAdGate.requiresRewardedAdFor(firstQueued.sanitizedUrl)) {
+            if (AdMobManager.isRewardedAdReady()) {
+                pendingRewardedAction = PendingDownloadAction.BATCH
+                _uiState.update { it.copy(showRewardedUnlockPrompt = true) }
+                return
+            } else {
+                AdMobManager.preloadRewardedAd()
+            }
+        }
 
         activeBatchJob?.cancel()
         activeBatchJob = viewModelScope.launch {
@@ -774,6 +921,16 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                     val nextItem = _uiState.value.batchItems.firstOrNull {
                         it.status == BatchItemStatus.QUEUED
                     } ?: break
+
+                    if (downloadAdGate.requiresRewardedAdFor(nextItem.sanitizedUrl)) {
+                        if (AdMobManager.isRewardedAdReady()) {
+                            pendingRewardedAction = PendingDownloadAction.BATCH
+                            _uiState.update { it.copy(showRewardedUnlockPrompt = true) }
+                            break
+                        } else {
+                            AdMobManager.preloadRewardedAd()
+                        }
+                    }
 
                     updateBatchItem(nextItem.id) {
                         it.copy(
@@ -851,6 +1008,11 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             },
                         )
+
+                        downloadAdGate.recordDistinctDownload(nextItem.sanitizedUrl)
+                        if (downloadAdGate.isCycleFull()) {
+                            AdMobManager.preloadRewardedAd()
+                        }
 
                         updateBatchItem(nextItem.id) {
                             it.copy(

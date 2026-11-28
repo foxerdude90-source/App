@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import com.example.core.ads.AdMobManager
 import com.example.ui.ClipperApp
 import com.example.ui.theme.ClipperTheme
 
@@ -16,6 +17,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
         )
+        AdMobManager.requestConsentAndInitialize(this)
         setContent {
             ClipperTheme {
                 ClipperApp()

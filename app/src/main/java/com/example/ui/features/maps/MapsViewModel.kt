@@ -70,6 +70,7 @@ data class MapsUiState(
     val scene3dEnabled: Boolean = true,
     val globeProjectionEnabled: Boolean = false,
     val transitOverlayEnabled: Boolean = false,
+    val isNorthLocked: Boolean = false,
     val useImperialUnits: Boolean = false,
     // Live OSM Micro-Pathways (colony service/footways) + 3D Pitched Roofs + 3D Trees
     val osmMicroPathwaysGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
@@ -181,6 +182,7 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
             homePlace = SmartPlaceHistoryCodec.loadHomePlace(prefs),
             workPlace = SmartPlaceHistoryCodec.loadWorkPlace(prefs),
             doubleTapToSaveEnabled = prefs.getBoolean("double_tap_save_enabled", false),
+            isNorthLocked = prefs.getBoolean("north_locked", false),
         ),
     )
     val uiState: StateFlow<MapsUiState> = _uiState.asStateFlow()
@@ -253,7 +255,17 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
         fetchWeatherIfNeeded(target)
         fetchLocalOsm3dSceneIfNeeded(target, _uiState.value.mapZoom)
         _uiState.value.liveLocation?.let { loc ->
-            dispatchCamera(MapCameraCommand.FlyTo(loc.point, zoom = 16.0, pitch = 52.0, bearing = _uiState.value.effectiveHeadingDeg.toDouble()))
+            val targetBearing = if (_uiState.value.isNorthLocked) 0.0 else _uiState.value.effectiveHeadingDeg.toDouble()
+            dispatchCamera(MapCameraCommand.FlyTo(loc.point, zoom = 16.0, pitch = 52.0, bearing = targetBearing))
+        }
+    }
+
+    fun onLiveCameraBearingChanged(bearing: Double) {
+        val normalized = ((bearing % 360.0) + 360.0) % 360.0
+        val current = _uiState.value.mapBearing
+        val diff = kotlin.math.abs(((normalized - current + 540.0) % 360.0) - 180.0)
+        if (diff >= 0.5) {
+            _uiState.update { it.copy(mapBearing = normalized) }
         }
     }
 
@@ -366,7 +378,8 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (shouldSnap) {
-            dispatchCamera(MapCameraCommand.FlyTo(fix.point, zoom = 16.2, pitch = 52.0, bearing = _uiState.value.effectiveHeadingDeg.toDouble()))
+            val targetBearing = if (_uiState.value.isNorthLocked) 0.0 else _uiState.value.effectiveHeadingDeg.toDouble()
+            dispatchCamera(MapCameraCommand.FlyTo(fix.point, zoom = 16.2, pitch = 52.0, bearing = targetBearing))
             fetchWeatherIfNeeded(fix.point)
         }
 
@@ -436,7 +449,7 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCameraMode(mode: MapCameraMode) {
         val loc = _uiState.value.liveLocation?.point ?: _uiState.value.mapCenter
-        val heading = _uiState.value.effectiveHeadingDeg.toDouble()
+        val heading = if (_uiState.value.isNorthLocked) 0.0 else _uiState.value.effectiveHeadingDeg.toDouble()
         _uiState.update {
             it.copy(
                 cameraMode = mode,
@@ -537,6 +550,20 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
     fun zoomIn() = dispatchCamera(MapCameraCommand.ZoomBy(1.15))
     fun zoomOut() = dispatchCamera(MapCameraCommand.ZoomBy(-1.15))
     fun resetNorth() = dispatchCamera(MapCameraCommand.ResetNorth)
+    fun toggleNorthLock() {
+        val next = !_uiState.value.isNorthLocked
+        prefs.edit().putBoolean("north_locked", next).apply()
+        _uiState.update {
+            it.copy(
+                isNorthLocked = next,
+                mapBearing = if (next) 0.0 else it.mapBearing,
+                statusBanner = if (next) "North-Up orientation locked" else "Free compass rotation enabled",
+            )
+        }
+        if (next) {
+            dispatchCamera(MapCameraCommand.ResetNorth)
+        }
+    }
     fun togglePitch3d() = dispatchCamera(MapCameraCommand.TogglePitch3d)
 
     // --- Search & Pin Drop ---

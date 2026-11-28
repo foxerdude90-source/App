@@ -249,8 +249,11 @@ object MusicRecognitionApiClient {
         onStatus("Applying ${filterMode.label} DSP conditioning...")
         val conditioned = AudioAcousticDspEngine.applyDspConditioning(left, right, sampleRateHz, filterMode)
 
-        onStatus("Computing STFT spectrogram & constellation landmarks...")
+        onStatus("Computing Chromaprint/AcoustID & constellation fingerprints...")
         val constellation = AudioAcousticDspEngine.extractConstellationFingerprint(conditioned, sampleRateHz)
+        val chromaprint = ChromaprintEngine.computeFingerprint(conditioned, sampleRateHz)
+        val cpSig = chromaprint.encodedSignature.takeIf { it.isNotBlank() }
+        val cpSubsList = chromaprint.subfingerprints.toList()
         val telemetry = AudioAcousticDspEngine.analyzeMusicalTelemetry(
             samples = conditioned,
             sampleRateHz = sampleRateHz,
@@ -258,39 +261,67 @@ object MusicRecognitionApiClient {
             windowStartSec = windowStartSec,
         )
 
-        // Stage 0: Check Offline Local Fingerprint Vault first (instant <50ms match)
-        val vaultMatch = AudioAcousticDspEngine.matchConstellationHashes(
+        // Stage 0: Dual Offline Fingerprint Vault Lookup (<50ms):
+        //   (a) Offline Chromaprint Bit-Error-Rate (BER) Hamming matcher
+        //   (b) Offline 2D Constellation delta-T landmark matcher
+        val cpVaultMatch = ChromaprintEngine.matchAgainstVault(
+            querySubfingerprints = chromaprint.subfingerprints,
+            vaultTracks = vaultTracks,
+            maxBer = 0.28f,
+        )
+        val constellationVaultMatch = AudioAcousticDspEngine.matchConstellationHashes(
             queryHashes = constellation.hashes,
             vaultTracks = vaultTracks,
             minCoherentVotes = 8,
         )
-        if (vaultMatch != null) {
+        val chosenVaultMatch = when {
+            cpVaultMatch != null && constellationVaultMatch != null ->
+                if (cpVaultMatch.confidencePercent >= constellationVaultMatch.confidencePercent) {
+                    cpVaultMatch to MusicMatchSource.CHROMAPRINT_OFFLINE
+                } else {
+                    constellationVaultMatch to MusicMatchSource.OFFLINE_VAULT
+                }
+            cpVaultMatch != null -> cpVaultMatch to MusicMatchSource.CHROMAPRINT_OFFLINE
+            constellationVaultMatch != null -> constellationVaultMatch to MusicMatchSource.OFFLINE_VAULT
+            else -> null
+        }
+
+        if (chosenVaultMatch != null) {
+            val (vaultMatch, matchSource) = chosenVaultMatch
             onStatus("Matched offline vault track: ${vaultMatch.entry.title}")
             val baseSong = IdentifiedSong(
                 id = "vault_${vaultMatch.entry.id}",
                 title = vaultMatch.entry.title,
                 artist = vaultMatch.entry.artist,
                 durationSec = vaultMatch.entry.durationSec.toInt(),
-                matchSource = MusicMatchSource.OFFLINE_VAULT,
+                matchSource = matchSource,
                 confidencePercent = vaultMatch.confidencePercent,
                 matchedOffsetSec = vaultMatch.matchedOffsetSec,
                 telemetry = telemetry,
                 sourceLabel = sourceLabel,
                 sourceUrl = sourceUrl,
+                chromaprintSignature = cpSig,
             )
             val enriched = enrichSongWithFreeApis(baseSong)
+            val methodDesc = if (matchSource == MusicMatchSource.CHROMAPRINT_OFFLINE) {
+                "Offline Chromaprint BER match (${vaultMatch.coherentVotes} chroma frames at ${String.format(Locale.US, "%.1f", vaultMatch.matchedOffsetSec)}s)"
+            } else {
+                "Offline Constellation Vault match (${vaultMatch.coherentVotes} coherent landmarks at ${String.format(Locale.US, "%.1f", vaultMatch.matchedOffsetSec)}s)"
+            }
             return@withContext SongDetectionResult(
                 primarySong = enriched,
                 telemetry = telemetry,
                 spectrogram = constellation.spectrogram,
                 constellationHashes = constellation.hashes,
-                diagnosticMessage = "Matched in Offline Vault (${vaultMatch.coherentVotes} coherent landmarks at ${String.format(Locale.US, "%.1f", vaultMatch.matchedOffsetSec)}s).",
+                chromaprintSignature = cpSig,
+                chromaprintSubfingerprints = cpSubsList,
+                diagnosticMessage = "$methodDesc.",
                 vocalTranscriptHint = vocalLyricHint,
             )
         }
 
         // Stage 1: Real Open Acoustic Fingerprint Recognition (try full clip, then best 3.5s musical window)
-        onStatus("Encoding 16 kHz acoustic landmark signature...")
+        onStatus("Encoding 16 kHz acoustic landmark & Chromaprint signature...")
         var shazamSong = queryShazamOpenEndpoint(conditioned, sampleRateHz, telemetry, sourceLabel, sourceUrl)
 
         if (shazamSong == null && conditioned.size > sampleRateHz * 4.5f) {
@@ -307,14 +338,16 @@ object MusicRecognitionApiClient {
         }
 
         if (shazamSong != null) {
-            onStatus("Fetching synced lyrics & 30s audio preview...")
-            val enriched = enrichSongWithFreeApis(shazamSong)
+            onStatus("Fetching album art, synced lyrics & 30s audio preview...")
+            val enriched = enrichSongWithFreeApis(shazamSong.copy(chromaprintSignature = cpSig))
             return@withContext SongDetectionResult(
                 primarySong = enriched,
                 telemetry = telemetry,
                 spectrogram = constellation.spectrogram,
                 constellationHashes = constellation.hashes,
-                diagnosticMessage = "Identified via acoustic frequency-peak fingerprint.",
+                chromaprintSignature = cpSig,
+                chromaprintSubfingerprints = cpSubsList,
+                diagnosticMessage = "Identified via acoustic fingerprint (${chromaprint.frameCount} Chromaprint frames).",
                 vocalTranscriptHint = vocalLyricHint,
             )
         }
@@ -324,13 +357,15 @@ object MusicRecognitionApiClient {
             onStatus("Matching vocal lyrics against LRCLIB database...")
             val lyricMatches = searchSongByLyrics(vocalLyricHint, telemetry, sourceLabel, sourceUrl)
             if (lyricMatches.isNotEmpty()) {
-                val primary = enrichSongWithFreeApis(lyricMatches.first())
+                val primary = enrichSongWithFreeApis(lyricMatches.first().copy(chromaprintSignature = cpSig))
                 return@withContext SongDetectionResult(
                     primarySong = primary,
                     alternates = lyricMatches.drop(1).take(3),
                     telemetry = telemetry,
                     spectrogram = constellation.spectrogram,
                     constellationHashes = constellation.hashes,
+                    chromaprintSignature = cpSig,
+                    chromaprintSubfingerprints = cpSubsList,
                     diagnosticMessage = "Matched from vocal lyrics phrase.",
                     vocalTranscriptHint = vocalLyricHint,
                 )
@@ -347,13 +382,15 @@ object MusicRecognitionApiClient {
                 sourceUrl = sourceUrl,
             )
             if (metaMatches.isNotEmpty()) {
-                val primary = enrichSongWithFreeApis(metaMatches.first())
+                val primary = enrichSongWithFreeApis(metaMatches.first().copy(chromaprintSignature = cpSig))
                 return@withContext SongDetectionResult(
                     primarySong = primary,
                     alternates = metaMatches.drop(1).take(3),
                     telemetry = telemetry,
                     spectrogram = constellation.spectrogram,
                     constellationHashes = constellation.hashes,
+                    chromaprintSignature = cpSig,
+                    chromaprintSubfingerprints = cpSubsList,
                     diagnosticMessage = "Identified from video music credits & catalog verification.",
                     vocalTranscriptHint = vocalLyricHint,
                 )
@@ -365,7 +402,9 @@ object MusicRecognitionApiClient {
             telemetry = telemetry,
             spectrogram = constellation.spectrogram,
             constellationHashes = constellation.hashes,
-            diagnosticMessage = "No exact song match found in this clip. Try switching DSP to Noise Gate / Vocals Only, moving the 2–4s window to the chorus, or matching a vocal lyric phrase.",
+            chromaprintSignature = cpSig,
+            chromaprintSubfingerprints = cpSubsList,
+            diagnosticMessage = "Computed offline Chromaprint (${chromaprint.frameCount} frames), no online catalog match yet. Index it into the Offline Vault or adjust the 2–4s window.",
             vocalTranscriptHint = vocalLyricHint,
         )
     }

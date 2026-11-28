@@ -16,6 +16,7 @@ enum class AudioDspFilterMode(
 }
 
 enum class MusicMatchSource(val badgeLabel: String) {
+    CHROMAPRINT_OFFLINE("Chromaprint Offline"),
     ACOUSTIC_FINGERPRINT("Acoustic Match"),
     OFFLINE_VAULT("Offline Vault"),
     VIDEO_METADATA("Video Audio Credits"),
@@ -89,6 +90,7 @@ data class IdentifiedSong(
     val detectedAtEpochMs: Long = System.currentTimeMillis(),
     val sourceLabel: String = "",
     val sourceUrl: String? = null,
+    val chromaprintSignature: String? = null,
 )
 
 data class ConstellationPeak(
@@ -123,6 +125,8 @@ data class VaultTrackEntry(
     val sampleRateHz: Int,
     val createdAtEpochMs: Long,
     val hashes: List<ConstellationHash>,
+    val chromaprintSignature: String? = null,
+    val chromaprintSubfingerprints: List<Int> = emptyList(),
 )
 
 data class VaultMatchResult(
@@ -139,6 +143,8 @@ data class SongDetectionResult(
     val telemetry: MusicalTelemetry? = null,
     val spectrogram: SpectrogramFrameVisual? = null,
     val constellationHashes: List<ConstellationHash> = emptyList(),
+    val chromaprintSignature: String? = null,
+    val chromaprintSubfingerprints: List<Int> = emptyList(),
     val diagnosticMessage: String = "",
     val vocalTranscriptHint: String? = null,
 )

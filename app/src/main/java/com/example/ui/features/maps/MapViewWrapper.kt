@@ -13,7 +13,10 @@ import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.ViewConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +39,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.maps.GeoPoint
 import com.example.core.maps.MapCameraMode
+import com.example.core.maps.MapGestureArbitrator
+import com.example.core.maps.MapGesturePolicy
 import com.example.core.maps.MapStylePreset
 import com.example.core.maps.NavigationRoute
 import com.example.core.maps.NearbyPoi
@@ -129,6 +134,7 @@ fun MapViewWrapper(
     onPoiClick: (String) -> Unit,
     onMeasurePointAdded: (GeoPoint) -> Unit,
     onRenderStateChanged: (isRendering: Boolean, errorText: String?) -> Unit,
+    onLiveBearingChanged: (Double) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -142,8 +148,10 @@ fun MapViewWrapper(
     val latestPoi by rememberUpdatedState(onPoiClick)
     val latestMeasure by rememberUpdatedState(onMeasurePointAdded)
     val latestRenderState by rememberUpdatedState(onRenderStateChanged)
+    val latestLiveBearing by rememberUpdatedState(onLiveBearingChanged)
     val latestIsMeasuring by rememberUpdatedState(state.isMeasuring)
     val latestDoubleTapSaveEnabled by rememberUpdatedState(state.doubleTapToSaveEnabled)
+    val latestNorthLocked by rememberUpdatedState(state.isNorthLocked)
     val latestCameraMode by rememberUpdatedState(state.cameraMode)
 
     val nativeInitialized = remember(context) {
@@ -259,6 +267,19 @@ fun MapViewWrapper(
         mapLibreMap?.uiSettings?.isDoubleTapGesturesEnabled = !state.doubleTapToSaveEnabled
     }
 
+    // Sync North-Locked orientation toggle cleanly with MapLibre rotate gestures & snap bearing to 0°
+    LaunchedEffect(mapLibreMap, state.isNorthLocked) {
+        val map = mapLibreMap ?: return@LaunchedEffect
+        map.uiSettings.isRotateGesturesEnabled = !state.isNorthLocked
+        if (state.isNorthLocked && kotlin.math.abs(map.cameraPosition.bearing) > 0.25) {
+            val cur = map.cameraPosition
+            val lockedCam = CameraPosition.Builder(cur)
+                .bearing(0.0)
+                .build()
+            map.animateCamera(CameraUpdateFactory.newCameraPosition(lockedCam), 360)
+        }
+    }
+
     // Sync Transit & Rail overlay layer visibility without reloading the style
     LaunchedEffect(loadedStyle, state.transitOverlayEnabled) {
         val style = loadedStyle ?: return@LaunchedEffect
@@ -297,7 +318,7 @@ fun MapViewWrapper(
                 .target(LatLng(loc.point.lat, loc.point.lng))
                 .zoom(dynamicZoom)
                 .tilt(60.0)
-                .bearing(state.effectiveHeadingDeg.toDouble())
+                .bearing(if (state.isNorthLocked) 0.0 else state.effectiveHeadingDeg.toDouble())
                 .build()
             lastCameraEaseMs = now
             map.easeCamera(CameraUpdateFactory.newCameraPosition(cam), 500)
@@ -352,7 +373,7 @@ fun MapViewWrapper(
                     .target(LatLng(cmd.point.lat, cmd.point.lng))
                     .zoom(cmd.zoom.coerceIn(2.0, 20.5))
                     .tilt(cmd.pitch.coerceIn(0.0, 60.0))
-                    .bearing(cmd.bearing)
+                    .bearing(if (state.isNorthLocked) 0.0 else cmd.bearing)
                     .build()
                 map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 750)
             }
@@ -408,13 +429,100 @@ fun MapViewWrapper(
     AndroidView(
         factory = {
             mapView.apply {
-                // Prevent Compose parent containers from stealing multi-touch pinch fingers
-                // and immediately release camera lock when the user touches with 2+ fingers!
+                val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(14f)
+                val arbitrator = MapGestureArbitrator(
+                    panSlopPx = touchSlop,
+                    pinchActivationSlopPx = touchSlop * 1.35f,
+                    pinchBreakoutSlopPx = touchSlop * 2.4f,
+                )
+
+                fun applyGesturePolicy(policy: MapGesturePolicy) {
+                    val map = mapLibreMap ?: return
+                    map.uiSettings.apply {
+                        isScrollGesturesEnabled = policy.scrollEnabled
+                        isZoomGesturesEnabled = policy.zoomEnabled
+                        isDoubleTapGesturesEnabled = policy.doubleTapZoomEnabled
+                        isRotateGesturesEnabled = policy.rotateEnabled
+                        isTiltGesturesEnabled = policy.tiltEnabled
+                    }
+                }
+
+                // Android GestureDetector + ScaleGestureDetector paired with MapGestureArbitrator
+                // strictly eliminates accidental zoom-interference while panning with one finger.
+                val panGestureDetector = GestureDetector(
+                    context,
+                    object : GestureDetector.SimpleOnGestureListener() {
+                        override fun onScroll(
+                            e1: MotionEvent?,
+                            e2: MotionEvent,
+                            distanceX: Float,
+                            distanceY: Float,
+                        ): Boolean {
+                            if (e2.pointerCount == 1) {
+                                val policy = arbitrator.onSingleFingerMove(
+                                    x = e2.x,
+                                    y = e2.y,
+                                    isNorthLocked = latestNorthLocked,
+                                    doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                )
+                                applyGesturePolicy(policy)
+                            }
+                            return false
+                        }
+                    },
+                )
+                val scaleGestureDetector = ScaleGestureDetector(
+                    context,
+                    object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                            val policy = arbitrator.onAdditionalPointerDown(
+                                spanPx = detector.currentSpan,
+                                activePointerCount = 2,
+                                isNorthLocked = latestNorthLocked,
+                                doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                            )
+                            applyGesturePolicy(policy)
+                            return true
+                        }
+
+                        override fun onScale(detector: ScaleGestureDetector): Boolean {
+                            val policy = arbitrator.onMultiPointerMove(
+                                spanPx = detector.currentSpan,
+                                activePointerCount = 2,
+                                isNorthLocked = latestNorthLocked,
+                                doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                            )
+                            applyGesturePolicy(policy)
+                            return true
+                        }
+                    },
+                )
+
+                fun computePointerSpan(ev: MotionEvent): Float {
+                    if (ev.pointerCount < 2) return 0f
+                    return kotlin.math.hypot(
+                        (ev.getX(0) - ev.getX(1)).toDouble(),
+                        (ev.getY(0) - ev.getY(1)).toDouble(),
+                    ).toFloat()
+                }
+
+                // Prevent Compose parent containers from stealing multi-touch pinch fingers,
+                // arbitrate pan vs pinch-zoom cleanly, and immediately detach follow lock on 2+ fingers.
                 setOnTouchListener { v, event ->
+                    panGestureDetector.onTouchEvent(event)
+                    scaleGestureDetector.onTouchEvent(event)
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             isUserTouchingMap = true
                             v.parent?.requestDisallowInterceptTouchEvent(true)
+                            applyGesturePolicy(
+                                arbitrator.onFirstPointerDown(
+                                    x = event.x,
+                                    y = event.y,
+                                    isNorthLocked = latestNorthLocked,
+                                    doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                ),
+                            )
                         }
                         MotionEvent.ACTION_POINTER_DOWN -> {
                             isUserTouchingMap = true
@@ -422,11 +530,56 @@ fun MapViewWrapper(
                             if (latestCameraMode != MapCameraMode.FREE) {
                                 latestDetach()
                             }
+                            applyGesturePolicy(
+                                arbitrator.onAdditionalPointerDown(
+                                    spanPx = computePointerSpan(event),
+                                    activePointerCount = event.pointerCount,
+                                    isNorthLocked = latestNorthLocked,
+                                    doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                ),
+                            )
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (event.pointerCount == 1) {
+                                applyGesturePolicy(
+                                    arbitrator.onSingleFingerMove(
+                                        x = event.x,
+                                        y = event.y,
+                                        isNorthLocked = latestNorthLocked,
+                                        doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                    ),
+                                )
+                            } else if (event.pointerCount >= 2) {
+                                applyGesturePolicy(
+                                    arbitrator.onMultiPointerMove(
+                                        spanPx = computePointerSpan(event),
+                                        activePointerCount = event.pointerCount,
+                                        isNorthLocked = latestNorthLocked,
+                                        doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                    ),
+                                )
+                            }
+                        }
+                        MotionEvent.ACTION_POINTER_UP -> {
+                            val remaining = (event.pointerCount - 1).coerceAtLeast(0)
+                            applyGesturePolicy(
+                                arbitrator.onPointerUp(
+                                    remainingPointers = remaining,
+                                    isNorthLocked = latestNorthLocked,
+                                    doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                ),
+                            )
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                             isUserTouchingMap = false
                             lastTouchEndMs = SystemClock.uptimeMillis()
                             v.parent?.requestDisallowInterceptTouchEvent(false)
+                            applyGesturePolicy(
+                                arbitrator.onGestureEnded(
+                                    isNorthLocked = latestNorthLocked,
+                                    doubleTapSaveEnabled = latestDoubleTapSaveEnabled,
+                                ),
+                            )
                         }
                     }
                     false
@@ -476,9 +629,9 @@ fun MapViewWrapper(
                         isScrollGesturesEnabled = true
                         isHorizontalScrollGesturesEnabled = true
                         isZoomGesturesEnabled = true
-                        isDoubleTapGesturesEnabled = true
+                        isDoubleTapGesturesEnabled = !latestDoubleTapSaveEnabled
                         isTiltGesturesEnabled = true
-                        isRotateGesturesEnabled = true
+                        isRotateGesturesEnabled = !latestNorthLocked
                         // Critical fixes for clean, predictable pinch-to-zoom without accidental zoom-in/bounce:
                         isQuickZoomGesturesEnabled = false
                         isDisableRotateWhenScaling = true
@@ -490,13 +643,17 @@ fun MapViewWrapper(
                         .target(LatLng(state.mapCenter.lat, state.mapCenter.lng))
                         .zoom(state.mapZoom)
                         .tilt(state.mapPitch.coerceIn(0.0, 60.0))
-                        .bearing(state.mapBearing)
+                        .bearing(if (latestNorthLocked) 0.0 else state.mapBearing)
                         .build()
 
                     map.addOnCameraMoveStartedListener { reason ->
                         if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                             latestDetach()
                         }
+                    }
+
+                    map.addOnCameraMoveListener {
+                        latestLiveBearing(map.cameraPosition.bearing)
                     }
 
                     map.addOnCameraIdleListener {

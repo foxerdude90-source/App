@@ -185,7 +185,12 @@ fun ClipperApp(
                         val selected = activeTab == tab
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { activeTab = tab },
+                            onClick = {
+                                if (tab == ClipperTab.STUDIO && activeTab == ClipperTab.STUDIO) {
+                                    studioViewModel.openTool(null)
+                                }
+                                activeTab = tab
+                            },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -255,7 +260,12 @@ fun ClipperApp(
                                 val selected = activeTab == tab
                                 NavigationBarItem(
                                     selected = selected,
-                                    onClick = { activeTab = tab },
+                                    onClick = {
+                                        if (tab == ClipperTab.STUDIO && activeTab == ClipperTab.STUDIO) {
+                                            studioViewModel.openTool(null)
+                                        }
+                                        activeTab = tab
+                                    },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,

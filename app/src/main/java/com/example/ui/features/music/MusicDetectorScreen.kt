@@ -110,6 +110,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.core.media.MediaStoreSaver
 import com.example.core.music.AudioDspFilterMode
+import com.example.core.music.ChromaprintEngine
 import com.example.core.music.DetectedAudioFileInfo
 import com.example.core.music.IdentifiedSong
 import com.example.core.music.MusicRecognitionApiClient
@@ -415,7 +416,7 @@ fun MusicDetectorScreen(
                 }
             }
 
-            // 3. Real-Time STFT Spectrogram & Shazam Constellation Landmarks Visualizer
+            // 3. Real-Time STFT Spectrogram, Shazam Constellation & Offline Chromaprint Visualizer
             if (state.spectrogram != null || state.isListeningMic) {
                 item {
                     SpectrogramConstellationCard(
@@ -423,6 +424,9 @@ fun MusicDetectorScreen(
                         liveBars = state.liveSpectrumBars,
                         isLive = state.isListeningMic,
                         telemetry = state.telemetry,
+                        chromaprintSignature = state.lastChromaprintSignature,
+                        chromaprintFrameCount = state.lastChromaprintSubfingerprints.size,
+                        onCopySignature = { sig -> clipboard.setText(AnnotatedString(sig)) },
                     )
                 }
             }
@@ -640,7 +644,7 @@ fun MusicDetectorScreen(
                         telemetry = song.telemetry ?: state.telemetry,
                         isPlayingPreview = state.playingPreviewSongId == song.id,
                         showLyrics = state.showLyricsExpanded,
-                        canSaveToVault = state.lastHashes.isNotEmpty(),
+                        canSaveToVault = state.lastHashes.isNotEmpty() || state.lastChromaprintSubfingerprints.isNotEmpty(),
                         onTogglePreview = { viewModel.toggleSongPreviewPlayback(song) },
                         onToggleLyrics = viewModel::toggleLyricsExpanded,
                         onCopyLyrics = { text ->
@@ -801,7 +805,7 @@ fun MusicDetectorScreen(
                                 color = InkObsidian,
                             )
                         }
-                        if (state.lastHashes.isNotEmpty()) {
+                        if (state.lastHashes.isNotEmpty() || state.lastChromaprintSubfingerprints.isNotEmpty()) {
                             Text(
                                 text = "+ Save Current",
                                 style = MaterialTheme.typography.labelMedium,
@@ -820,7 +824,7 @@ fun MusicDetectorScreen(
 
                     if (state.vaultTracks.isEmpty()) {
                         Text(
-                            text = "Index any custom, unreleased, or favorite track here. Clipper stores its 2D spectral constellation hashes to identify it in <50ms offline from any noisy 2–4s sample.",
+                            text = "Index any custom, unreleased, or favorite track here. Clipper stores its offline Chromaprint/AcoustID chroma subfingerprints + 2D spectral constellation hashes to identify it offline from any 2–4s sample.",
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSlate,
                         )
@@ -833,8 +837,14 @@ fun MusicDetectorScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(vt.title, style = MaterialTheme.typography.titleSmall, color = InkObsidian, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val cpFrames = vt.chromaprintSubfingerprints.size
+                                    val metaSummary = if (cpFrames > 0) {
+                                        "${vt.artist} • $cpFrames Chromaprint • ${vt.hashes.size} landmarks"
+                                    } else {
+                                        "${vt.artist} • ${vt.hashes.size} landmarks"
+                                    }
                                     Text(
-                                        text = "${vt.artist} • ${vt.hashes.size} landmarks",
+                                        text = metaSummary,
                                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
                                         color = InkSlate,
                                     )
@@ -1093,6 +1103,9 @@ private fun SpectrogramConstellationCard(
     liveBars: FloatArray,
     isLive: Boolean,
     telemetry: MusicalTelemetry?,
+    chromaprintSignature: String? = null,
+    chromaprintFrameCount: Int = 0,
+    onCopySignature: (String) -> Unit = {},
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -1210,6 +1223,51 @@ private fun SpectrogramConstellationCard(
                     DarkTelemetryPill("SNR", String.format(Locale.US, "%.1f dB", t.estimatedSnrDb), Color(0xFFFBBF24))
                 }
             }
+
+            if (!isLive && !chromaprintSignature.isNullOrBlank()) {
+                Surface(
+                    color = Color(0xFF131D33),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(0.75.dp, Color(0xFF334155)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("music_chromaprint_signature_card"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "CHROMAPRINT / ACOUSTID • $chromaprintFrameCount FRAMES",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = Color(0xFF34D399),
+                            )
+                            Text(
+                                text = ChromaprintEngine.formatSignaturePreview(chromaprintSignature),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = { onCopySignature(chromaprintSignature) },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy Chromaprint signature",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1321,6 +1379,15 @@ private fun IdentifiedSongHeroCard(
                         text = metaParts.joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
                         color = InkSlate,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!song.chromaprintSignature.isNullOrBlank()) {
+                    Text(
+                        text = "Chromaprint: ${ChromaprintEngine.formatSignaturePreview(song.chromaprintSignature)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                        color = ClipperCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -1,5 +1,8 @@
 package com.example.ui.features.fetch
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -59,6 +62,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -82,6 +87,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -92,10 +98,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.ads.AdMobManager
 import com.example.core.media.FetchWorkspaceMode
 import com.example.core.media.MediaQualityOption
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.QualityTrackType
+import com.example.ui.components.AdaptiveBannerAdSlot
 import com.example.ui.components.ChoicePill
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
@@ -116,6 +124,7 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSnow
 import com.example.ui.theme.StudioWhite
 import com.example.core.media.FetchedMediaMetadata
+import com.example.core.music.ChromaprintEngine
 import com.example.core.music.IdentifiedSong
 import com.example.core.music.MusicalTelemetry
 import com.example.ui.theme.ClipperAmber
@@ -134,6 +143,7 @@ fun FetchScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     val localVideoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -235,7 +245,7 @@ fun FetchScreen(
                         BatchGlobalProgressCard(
                             items = state.batchItems,
                             isRunning = state.isBatchRunning,
-                            onStartQueue = viewModel::startBatchQueue,
+                            onStartQueue = { viewModel.startBatchQueue() },
                             onStopQueue = viewModel::stopBatchQueue,
                             onRetryFailed = viewModel::retryFailedBatchItems,
                             onClearCompleted = viewModel::clearCompletedBatchItems,
@@ -728,7 +738,7 @@ fun FetchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Button(
-                                onClick = viewModel::startDownload,
+                                onClick = { viewModel.startDownload() },
                                 enabled = !state.isDownloading && state.selectedQuality != null,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -790,7 +800,10 @@ fun FetchScreen(
                                 tint = ClipperEmerald,
                                 modifier = Modifier.size(22.dp),
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
                                 Text(
                                     text = "Saved ${saved.displayName}",
                                     style = MaterialTheme.typography.titleSmall,
@@ -802,6 +815,22 @@ fun FetchScreen(
                                     color = ClipperEmerald,
                                 )
                             }
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::identifySongFromSavedDownload,
+                            enabled = !state.isDetectingSong,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ClipperIndigo.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("fetch_identify_saved_audio_button"),
+                        ) {
+                            Icon(Icons.Outlined.Fingerprint, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (state.isDetectingSong) "Fingerprinting Downloaded Audio..." else "Identify Song from Downloaded Audio (Chromaprint)",
+                                color = ClipperIndigo,
+                            )
                         }
                     }
                 }
@@ -897,7 +926,70 @@ fun FetchScreen(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
+
+            // Quiet Bottom Footer Banner Space (collapses to 0dp when unavailable)
+            item {
+                AdaptiveBannerAdSlot(
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                )
+            }
         }
+    }
+
+    // Minimal Opt-In Rewarded Video Prompt (triggered after every 2 distinct video downloads)
+    if (state.showRewardedUnlockPrompt) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRewardedUnlockPrompt,
+            containerColor = StudioWhite,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = "Continue Downloading",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = InkObsidian,
+                )
+            },
+            text = {
+                Text(
+                    text = "Watch a short video to unlock your next 2 downloads.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = InkSlate,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val activity = context.findHostActivity()
+                        if (activity == null) {
+                            viewModel.onRewardedAdUnavailableProceed()
+                        } else {
+                            AdMobManager.showRewardedAd(
+                                activity = activity,
+                                onRewardEarned = viewModel::onRewardedAdEarnedAndProceed,
+                                onClosedWithoutReward = viewModel::dismissRewardedUnlockPrompt,
+                                onUnavailable = viewModel::onRewardedAdUnavailableProceed,
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ClipperIndigo,
+                        contentColor = StudioWhite,
+                    ),
+                    modifier = Modifier.testTag("fetch_watch_rewarded_video_button"),
+                ) {
+                    Text("Watch Video")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = viewModel::dismissRewardedUnlockPrompt,
+                    modifier = Modifier.testTag("fetch_cancel_rewarded_video_button"),
+                ) {
+                    Text("Cancel", color = InkSlate)
+                }
+            },
+        )
     }
 
     // Material 3 Quality Selector ModalBottomSheet
@@ -1309,6 +1401,15 @@ private fun InlineAudioAndSongInspectorPanel(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    song.chromaprintSignature?.takeIf { it.isNotBlank() }?.let { sig ->
+                                        Text(
+                                            text = "Chromaprint: ${ChromaprintEngine.formatSignaturePreview(sig)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = ClipperCyan,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                                 if (!song.previewAudioUrl.isNullOrBlank()) {
                                     Surface(
@@ -1400,4 +1501,11 @@ private fun InlineAudioAndSongInspectorPanel(
         }
     }
 }
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 

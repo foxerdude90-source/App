@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,17 +38,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DirectionsCar
-import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.GpsFixed
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -72,8 +76,11 @@ import androidx.compose.ui.Alignment
 import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -208,6 +215,7 @@ fun MapsScreen(
             onPoiClick = viewModel::onPoiClicked,
             onMeasurePointAdded = viewModel::addMeasurePoint,
             onRenderStateChanged = viewModel::onRenderStateChanged,
+            onLiveBearingChanged = viewModel::onLiveCameraBearingChanged,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -700,7 +708,7 @@ fun MapsScreen(
                 }
             }
 
-            // --- MIDDLE FREE VIEWPORT AREA: Scale Bar (Bottom-Left) + Control Rail (Right) — ZERO Overlap with Bottom Sheet! ---
+            // --- MIDDLE FREE VIEWPORT AREA: Scale Bar (Bottom-Left) + Non-Overlapping Right Column (Top-Right Compass & North-Lock + Control Rail) ---
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -742,125 +750,192 @@ fun MapsScreen(
                     }
                 }
 
-                // Right-Hand Precision Control Rail (Never clips or overlaps Bottom Sheets!)
+                // Right-Side Non-Overlapping Column: Top-Right Floating Compass + North-Lock at Top, Control Rail at Bottom
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                        .align(Alignment.TopEnd)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.SpaceBetween,
                     horizontalAlignment = Alignment.End,
                 ) {
-                    MapRailIconButton(
-                        icon = Icons.Outlined.Layers,
-                        contentDescription = "Map styles and 3D layers",
-                        active = state.showLayersSheet,
-                        surfaceColor = hudSurface,
-                        contentColor = hudText,
-                        borderColor = hudBorder,
-                        tag = "maps_layers_button",
-                        onClick = { viewModel.setShowLayersSheet(!state.showLayersSheet) },
+                    // Small Floating Compass Indicator & North-Locked Orientation Toggle (Top-Right of Map Viewport)
+                    FloatingTopRightCompassCluster(
+                        mapBearingDeg = state.mapBearing,
+                        isNorthLocked = state.isNorthLocked,
+                        hudSurface = hudSurface,
+                        hudText = hudText,
+                        hudBorder = hudBorder,
+                        onResetNorth = viewModel::resetNorth,
+                        onToggleNorthLock = viewModel::toggleNorthLock,
                     )
-                    if (!hasTallBottomSheet) {
-                        MapRailIconButton(
-                            icon = Icons.Outlined.ViewInAr,
-                            contentDescription = "Toggle 3D tilt angle",
-                            active = state.mapPitch > 25.0,
-                            surfaceColor = hudSurface,
-                            contentColor = hudText,
-                            borderColor = hudBorder,
-                            tag = "maps_3d_pitch_button",
-                            onClick = viewModel::togglePitch3d,
-                        )
-                        MapRailIconButton(
-                            icon = Icons.Outlined.Explore,
-                            contentDescription = "Reset compass North",
-                            active = false,
-                            surfaceColor = hudSurface,
-                            contentColor = if (state.mapBearing != 0.0) ClipperRose else hudText,
-                            borderColor = hudBorder,
-                            tag = "maps_compass_button",
-                            onClick = viewModel::resetNorth,
-                        )
-                    }
-                    MapRailIconButton(
-                        icon = Icons.Outlined.Straighten,
-                        contentDescription = "Distance and area measurement tool",
-                        active = state.isMeasuring,
-                        surfaceColor = hudSurface,
-                        contentColor = hudText,
-                        borderColor = hudBorder,
-                        tag = "maps_measure_button",
-                        onClick = viewModel::toggleMeasureMode,
-                    )
-                    if (!hasTallBottomSheet) {
-                        MapRailIconButton(
-                            icon = Icons.Outlined.FiberManualRecord,
-                            contentDescription = "Record live GPS trail",
-                            active = state.isRecordingTrip,
-                            activeTint = ClipperEmerald,
-                            surfaceColor = hudSurface,
-                            contentColor = hudText,
-                            borderColor = hudBorder,
-                            tag = "maps_trail_button",
-                            onClick = viewModel::toggleTripRecording,
-                        )
-                        MapRailIconButton(
-                            icon = Icons.Outlined.BookmarkBorder,
-                            contentDescription = "Saved places",
-                            active = state.showBookmarksSheet,
-                            surfaceColor = hudSurface,
-                            contentColor = hudText,
-                            borderColor = hudBorder,
-                            tag = "maps_bookmarks_button",
-                            onClick = { viewModel.setShowBookmarksSheet(!state.showBookmarksSheet) },
-                        )
 
-                        // Compact Zoom +/- Pair
-                        Surface(
-                            color = hudSurface,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, hudBorder),
-                            shadowElevation = 4.dp,
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (hasTallBottomSheet) {
+                        // Compact horizontal quick controls when a bottom sheet is expanded (zero collision with Top-Right Compass)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                IconButton(onClick = viewModel::zoomIn, modifier = Modifier.size(44.dp).testTag("maps_zoom_in")) {
-                                    Icon(Icons.Outlined.Add, contentDescription = "Zoom in", tint = hudText, modifier = Modifier.size(20.dp))
-                                }
-                                HorizontalDivider(modifier = Modifier.width(24.dp), color = hudBorder)
-                                IconButton(onClick = viewModel::zoomOut, modifier = Modifier.size(44.dp).testTag("maps_zoom_out")) {
-                                    Icon(Icons.Outlined.Remove, contentDescription = "Zoom out", tint = hudText, modifier = Modifier.size(20.dp))
+                            MapRailIconButton(
+                                icon = Icons.Outlined.Layers,
+                                contentDescription = "Map styles and 3D layers",
+                                active = state.showLayersSheet,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_layers_button",
+                                onClick = { viewModel.setShowLayersSheet(!state.showLayersSheet) },
+                            )
+                            MapRailIconButton(
+                                icon = Icons.Outlined.Straighten,
+                                contentDescription = "Distance and area measurement tool",
+                                active = state.isMeasuring,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_measure_button",
+                                onClick = viewModel::toggleMeasureMode,
+                            )
+                            Surface(
+                                onClick = {
+                                    if (!locationPermissions.hasLocationPermission) {
+                                        triggerLocationAccess()
+                                    } else {
+                                        viewModel.cycleCameraMode()
+                                    }
+                                },
+                                color = when (state.cameraMode) {
+                                    MapCameraMode.TESLA_3D -> ClipperCyan
+                                    MapCameraMode.FOLLOW -> ClipperIndigo
+                                    MapCameraMode.FREE -> hudSurface
+                                },
+                                shape = CircleShape,
+                                border = BorderStroke(1.25.dp, if (state.cameraMode == MapCameraMode.FREE) ClipperCyan else StudioWhite),
+                                shadowElevation = 6.dp,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("maps_locate_tesla_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (state.cameraMode == MapCameraMode.TESLA_3D) Icons.Outlined.DirectionsCar else Icons.Outlined.MyLocation,
+                                        contentDescription = "Locate me or switch to Tesla 3D Drive mode",
+                                        tint = if (state.cameraMode == MapCameraMode.FREE) ClipperIndigo else Color(0xFF0F172A),
+                                        modifier = Modifier.size(22.dp),
+                                    )
                                 }
                             }
                         }
-                    }
-
-                    // Primary Live GPS / Tesla 3D Drive Mode Cycle FAB
-                    Surface(
-                        onClick = {
-                            if (!locationPermissions.hasLocationPermission) {
-                                triggerLocationAccess()
-                            } else {
-                                viewModel.cycleCameraMode()
-                            }
-                        },
-                        color = when (state.cameraMode) {
-                            MapCameraMode.TESLA_3D -> ClipperCyan
-                            MapCameraMode.FOLLOW -> ClipperIndigo
-                            MapCameraMode.FREE -> hudSurface
-                        },
-                        shape = CircleShape,
-                        border = BorderStroke(1.25.dp, if (state.cameraMode == MapCameraMode.FREE) ClipperCyan else StudioWhite),
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .testTag("maps_locate_tesla_button"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (state.cameraMode == MapCameraMode.TESLA_3D) Icons.Outlined.DirectionsCar else Icons.Outlined.MyLocation,
-                                contentDescription = "Locate me or switch to Tesla 3D Drive mode",
-                                tint = if (state.cameraMode == MapCameraMode.FREE) ClipperIndigo else Color(0xFF0F172A),
-                                modifier = Modifier.size(23.dp),
+                    } else {
+                        // Right-Hand Precision Control Rail (scrolls gracefully on compact/split-screen viewports)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.End,
+                        ) {
+                            MapRailIconButton(
+                                icon = Icons.Outlined.Layers,
+                                contentDescription = "Map styles and 3D layers",
+                                active = state.showLayersSheet,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_layers_button",
+                                onClick = { viewModel.setShowLayersSheet(!state.showLayersSheet) },
                             )
+                            MapRailIconButton(
+                                icon = Icons.Outlined.Straighten,
+                                contentDescription = "Distance and area measurement tool",
+                                active = state.isMeasuring,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_measure_button",
+                                onClick = viewModel::toggleMeasureMode,
+                            )
+                            MapRailIconButton(
+                                icon = Icons.Outlined.ViewInAr,
+                                contentDescription = "Toggle 3D tilt angle",
+                                active = state.mapPitch > 25.0,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_3d_pitch_button",
+                                onClick = viewModel::togglePitch3d,
+                            )
+                            MapRailIconButton(
+                                icon = Icons.Outlined.FiberManualRecord,
+                                contentDescription = "Record live GPS trail",
+                                active = state.isRecordingTrip,
+                                activeTint = ClipperEmerald,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_trail_button",
+                                onClick = viewModel::toggleTripRecording,
+                            )
+                            MapRailIconButton(
+                                icon = Icons.Outlined.BookmarkBorder,
+                                contentDescription = "Saved places",
+                                active = state.showBookmarksSheet,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_bookmarks_button",
+                                onClick = { viewModel.setShowBookmarksSheet(!state.showBookmarksSheet) },
+                            )
+
+                            // Compact Zoom +/- Pair
+                            Surface(
+                                color = hudSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, hudBorder),
+                                shadowElevation = 4.dp,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(onClick = viewModel::zoomIn, modifier = Modifier.size(44.dp).testTag("maps_zoom_in")) {
+                                        Icon(Icons.Outlined.Add, contentDescription = "Zoom in", tint = hudText, modifier = Modifier.size(20.dp))
+                                    }
+                                    HorizontalDivider(modifier = Modifier.width(24.dp), color = hudBorder)
+                                    IconButton(onClick = viewModel::zoomOut, modifier = Modifier.size(44.dp).testTag("maps_zoom_out")) {
+                                        Icon(Icons.Outlined.Remove, contentDescription = "Zoom out", tint = hudText, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                            }
+
+                            // Primary Live GPS / Tesla 3D Drive Mode Cycle FAB
+                            Surface(
+                                onClick = {
+                                    if (!locationPermissions.hasLocationPermission) {
+                                        triggerLocationAccess()
+                                    } else {
+                                        viewModel.cycleCameraMode()
+                                    }
+                                },
+                                color = when (state.cameraMode) {
+                                    MapCameraMode.TESLA_3D -> ClipperCyan
+                                    MapCameraMode.FOLLOW -> ClipperIndigo
+                                    MapCameraMode.FREE -> hudSurface
+                                },
+                                shape = CircleShape,
+                                border = BorderStroke(1.25.dp, if (state.cameraMode == MapCameraMode.FREE) ClipperCyan else StudioWhite),
+                                shadowElevation = 8.dp,
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .testTag("maps_locate_tesla_button"),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (state.cameraMode == MapCameraMode.TESLA_3D) Icons.Outlined.DirectionsCar else Icons.Outlined.MyLocation,
+                                        contentDescription = "Locate me or switch to Tesla 3D Drive mode",
+                                        tint = if (state.cameraMode == MapCameraMode.FREE) ClipperIndigo else Color(0xFF0F172A),
+                                        modifier = Modifier.size(23.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -992,6 +1067,125 @@ fun MapsScreen(
             onSelectCategory = { cat -> viewModel.togglePoiCategory(cat) },
             onClose = { viewModel.setShowMoreCategories(false) },
         )
+    }
+}
+
+@Composable
+private fun FloatingTopRightCompassCluster(
+    mapBearingDeg: Double,
+    isNorthLocked: Boolean,
+    hudSurface: Color,
+    hudText: Color,
+    hudBorder: Color,
+    onResetNorth: () -> Unit,
+    onToggleNorthLock: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val needleAngle = if (isNorthLocked) 0f else -mapBearingDeg.toFloat()
+    val bearingInt = ((((mapBearingDeg % 360.0) + 360.0) % 360.0).roundToInt()) % 360
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // Compact North-Locked Orientation Toggle Pill (48dp accessible touch height)
+        Surface(
+            onClick = onToggleNorthLock,
+            color = if (isNorthLocked) ClipperCyan else hudSurface,
+            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(
+                width = 1.dp,
+                color = if (isNorthLocked) ClipperCyan else hudBorder,
+            ),
+            shadowElevation = 4.dp,
+            modifier = Modifier
+                .heightIn(min = 38.dp)
+                .testTag("maps_north_lock_toggle"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (isNorthLocked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                    contentDescription = if (isNorthLocked) "Unlock North orientation" else "Lock map North-Up",
+                    tint = if (isNorthLocked) Color(0xFF0F172A) else hudText,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(
+                    text = if (isNorthLocked) "N LOCK" else "${bearingInt}°",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMono,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.5.sp,
+                    ),
+                    color = if (isNorthLocked) Color(0xFF0F172A) else hudText,
+                )
+            }
+        }
+
+        // Small Floating Circular Compass Dial (48dp accessible touch target)
+        Surface(
+            onClick = onResetNorth,
+            color = hudSurface,
+            shape = CircleShape,
+            border = BorderStroke(
+                width = if (isNorthLocked) 1.5.dp else 1.dp,
+                color = if (isNorthLocked) ClipperCyan else hudBorder,
+            ),
+            shadowElevation = 5.dp,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("maps_top_right_compass"),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.size(34.dp)) {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val r = size.minDimension * 0.44f
+
+                    drawCircle(
+                        color = hudBorder.copy(alpha = 0.55f),
+                        radius = r,
+                        center = Offset(cx, cy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f),
+                    )
+                    for (deg in 0 until 360 step 45) {
+                        val isCardinal = deg % 90 == 0
+                        rotate(degrees = deg.toFloat(), pivot = Offset(cx, cy)) {
+                            drawLine(
+                                color = if (deg == 0) ClipperRose else hudText.copy(alpha = if (isCardinal) 0.55f else 0.25f),
+                                start = Offset(cx, cy - r),
+                                end = Offset(cx, cy - r + if (isCardinal) 4.5f else 2.5f),
+                                strokeWidth = if (isCardinal) 2f else 1.2f,
+                            )
+                        }
+                    }
+
+                    // Rotating North-Red / South-Slate Diamond Needle
+                    rotate(degrees = needleAngle, pivot = Offset(cx, cy)) {
+                        val northPath = Path().apply {
+                            moveTo(cx, cy - r * 0.78f)
+                            lineTo(cx - r * 0.24f, cy)
+                            lineTo(cx + r * 0.24f, cy)
+                            close()
+                        }
+                        val southPath = Path().apply {
+                            moveTo(cx, cy + r * 0.78f)
+                            lineTo(cx - r * 0.24f, cy)
+                            lineTo(cx + r * 0.24f, cy)
+                            close()
+                        }
+                        drawPath(northPath, color = ClipperRose)
+                        drawPath(southPath, color = hudText.copy(alpha = 0.42f))
+                        drawCircle(color = hudSurface, radius = 2.6f, center = Offset(cx, cy))
+                        drawCircle(color = if (isNorthLocked) ClipperCyan else hudText, radius = 1.4f, center = Offset(cx, cy))
+                    }
+                }
+            }
+        }
     }
 }
 

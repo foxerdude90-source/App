@@ -357,6 +357,14 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("maps_top_compass_bar").assertIsDisplayed()
         composeTestRule.onNodeWithTag("maps_top_compass_bar").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("maps_top_right_compass").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("maps_top_right_compass").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("maps_north_lock_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("maps_north_lock_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("maps_north_lock_toggle").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("maps_scale_bar").assertIsDisplayed()
         composeTestRule.onNodeWithTag("maps_allow_location_banner").assertIsDisplayed()
 
@@ -415,10 +423,10 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
 
-        // Launch featured Song & Music Detector card
-        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
-            .performScrollToNode(hasTestTag("studio_tool_music_detector"))
-        composeTestRule.onNodeWithTag("studio_tool_music_detector").performClick()
+        // Featured Song & Music Detector hero card and Open CTA button are immediately visible above the fold (no scroll needed)
+        composeTestRule.onNodeWithTag("studio_tool_music_detector").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_open_music_detector_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_open_music_detector_button").performClick()
         composeTestRule.waitForIdle()
 
         // Default Live Mic mode + DSP Lab controls are visible

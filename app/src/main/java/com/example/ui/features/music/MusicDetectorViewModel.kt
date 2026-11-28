@@ -10,6 +10,7 @@ import com.example.core.media.YoutubeDlMediaEngine
 import com.example.core.music.AudioAcousticDspEngine
 import com.example.core.music.AudioDspFilterMode
 import com.example.core.music.AudioPcmDecoder
+import com.example.core.music.ChromaprintEngine
 import com.example.core.music.ConstellationHash
 import com.example.core.music.DetectedAudioFileInfo
 import com.example.core.music.IdentifiedSong
@@ -67,6 +68,8 @@ data class MusicDetectorUiState(
     val telemetry: MusicalTelemetry? = null,
     val spectrogram: SpectrogramFrameVisual? = null,
     val lastHashes: List<ConstellationHash> = emptyList(),
+    val lastChromaprintSignature: String? = null,
+    val lastChromaprintSubfingerprints: List<Int> = emptyList(),
     val diagnosticMessage: String? = null,
     val showLyricsExpanded: Boolean = false,
     // Offline Fingerprint Vault & History
@@ -649,10 +652,12 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
      */
     fun saveCurrentAudioToVault(customTitle: String, customArtist: String) {
         val hashes = _uiState.value.lastHashes
+        val cpSig = _uiState.value.lastChromaprintSignature
+        val cpSubs = _uiState.value.lastChromaprintSubfingerprints
         val title = customTitle.trim().ifBlank { _uiState.value.identifiedSong?.title ?: _uiState.value.loadedSourceTitle }
         val artist = customArtist.trim().ifBlank { _uiState.value.identifiedSong?.artist ?: "Custom Audio" }
-        if (hashes.isEmpty() || title.isBlank()) {
-            _uiState.update { it.copy(vaultNotice = "Analyze or load an audio clip first to index its acoustic fingerprint.") }
+        if ((hashes.isEmpty() && cpSubs.isEmpty()) || title.isBlank()) {
+            _uiState.update { it.copy(vaultNotice = "Analyze or load an audio clip first to index its Chromaprint & acoustic fingerprint.") }
             return
         }
         val entry = VaultTrackEntry(
@@ -663,12 +668,14 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
             sampleRateHz = 11025,
             createdAtEpochMs = System.currentTimeMillis(),
             hashes = hashes,
+            chromaprintSignature = cpSig,
+            chromaprintSubfingerprints = cpSubs,
         )
         val updated = MusicHistoryVaultStore.saveTrackToVault(getApplication(), entry)
         _uiState.update {
             it.copy(
                 vaultTracks = updated,
-                vaultNotice = "Saved \"$title\" (${hashes.size} constellation landmarks) to Offline Vault.",
+                vaultNotice = "Saved \"$title\" (${cpSubs.size} Chromaprint frames • ${hashes.size} landmarks) to Offline Vault.",
             )
         }
     }
@@ -739,6 +746,8 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                 telemetry = result.telemetry,
                 spectrogram = result.spectrogram,
                 lastHashes = result.constellationHashes,
+                lastChromaprintSignature = result.chromaprintSignature,
+                lastChromaprintSubfingerprints = result.chromaprintSubfingerprints,
                 diagnosticMessage = result.diagnosticMessage,
                 history = updatedHistory,
             )
@@ -756,6 +765,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                 mode = _uiState.value.selectedDspMode,
             )
             val fp = AudioAcousticDspEngine.extractConstellationFingerprint(conditioned, loadedSampleRateHz)
+            val cp = ChromaprintEngine.computeFingerprint(conditioned, loadedSampleRateHz)
             val tel = AudioAcousticDspEngine.analyzeMusicalTelemetry(
                 samples = conditioned,
                 sampleRateHz = loadedSampleRateHz,
@@ -767,6 +777,8 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     spectrogram = fp.spectrogram,
                     telemetry = tel,
                     lastHashes = fp.hashes,
+                    lastChromaprintSignature = cp.encodedSignature.takeIf { s -> s.isNotBlank() },
+                    lastChromaprintSubfingerprints = cp.subfingerprints.toList(),
                 )
             }
         }

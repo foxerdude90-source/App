@@ -45,6 +45,8 @@ mlkitSegmentationSelfie = "16.0.0-beta6"
 mlkitSubjectSegmentation = "16.0.0-beta1"
 youtubedlAndroid = "0.18.1"
 maplibreAndroidSdk = "11.11.0"
+adsMobileSdk = "1.7.0"
+userMessagingPlatform = "3.1.0"
 
 
 [libraries]
@@ -109,6 +111,8 @@ mlkit-subject-segmentation = { group = "com.google.android.gms", name = "play-se
 youtubedl-library = { group = "io.github.junkfood02.youtubedl-android", name = "library", version.ref = "youtubedlAndroid" }
 youtubedl-ffmpeg = { group = "io.github.junkfood02.youtubedl-android", name = "ffmpeg", version.ref = "youtubedlAndroid" }
 maplibre-android-sdk = { group = "org.maplibre.gl", name = "android-sdk", version.ref = "maplibreAndroidSdk" }
+ads-mobile-sdk = { group = "com.google.android.libraries.ads.mobile.sdk", name = "ads-mobile-sdk", version.ref = "adsMobileSdk" }
+user-messaging-platform = { group = "com.google.android.ump", name = "user-messaging-platform", version.ref = "userMessagingPlatform" }
 
 
 [plugins]
