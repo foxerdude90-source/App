@@ -258,7 +258,8 @@ internal fun PhotoFilterPanel(
                 Text(if (state.sourceBitmap == null) "Pick Photo to Grade" else "Change Photo")
             }
 
-            state.filterPreview?.let { preview ->
+            val displayFilterPreview = state.filterPreview ?: state.sourceBitmap
+            if (displayFilterPreview != null && !displayFilterPreview.isRecycled) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -268,7 +269,7 @@ internal fun PhotoFilterPanel(
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        bitmap = preview.asImageBitmap(),
+                        bitmap = displayFilterPreview.asImageBitmap(),
                         contentDescription = "Filtered photo preview",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -276,11 +277,13 @@ internal fun PhotoFilterPanel(
                             .heightIn(max = 300.dp),
                     )
                 }
-            } ?: Text(
-                text = "Pick a photo to apply curated film color grading, warm tones, radial vignette, and subtle organic grain.",
-                style = MaterialTheme.typography.bodySmall,
-                color = InkSlate,
-            )
+            } else {
+                Text(
+                    text = "Pick a photo to apply curated film color grading, warm tones, radial vignette, and subtle organic grain.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSlate,
+                )
+            }
         }
 
         StudioCard {

@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.BrandingWatermark
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ColorLens
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.MusicNote
@@ -79,6 +81,10 @@ import com.example.ui.components.AdaptiveBannerAdSlot
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
 import com.example.ui.components.StudioProgressBanner
+import com.example.ui.features.audio.SongDownloaderScreen
+import com.example.ui.features.audio.SongDownloaderViewModel
+import com.example.ui.features.audio.SoundExtractorScreen
+import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.captions.CaptionsScreen
 import com.example.ui.features.captions.CaptionsViewModel
 import com.example.ui.features.compress.CompressScreen
@@ -116,6 +122,8 @@ fun StudioScreen(
     velocityViewModel: VelocityViewModel,
     imageStudioViewModel: ImageStudioViewModel,
     musicDetectorViewModel: MusicDetectorViewModel,
+    soundExtractorViewModel: SoundExtractorViewModel,
+    songDownloaderViewModel: SongDownloaderViewModel,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -201,6 +209,28 @@ fun StudioScreen(
                     )
                 }
                 CaptionsScreen(viewModel = captionsViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.SOUND_EXTRACTOR) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                SoundExtractorScreen(viewModel = soundExtractorViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.SONG_DOWNLOADER) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                SongDownloaderScreen(viewModel = songDownloaderViewModel, modifier = Modifier.weight(1f))
             }
         } else {
             Box(
@@ -347,7 +377,14 @@ fun StudioScreen(
                         StudioToolId.FRAME_GRABBER -> FrameGrabberWorkspace(state, viewModel)
                         StudioToolId.VIDEO_LOOPER -> VideoLooperWorkspace(state, viewModel)
                         StudioToolId.FORENSICS -> ForensicsWorkspace(state, viewModel)
-                        StudioToolId.MAPS, StudioToolId.VELOCITY_STUDIO, StudioToolId.IMAGE_STUDIO, StudioToolId.COMPRESSOR, StudioToolId.CAPTIONS_STUDIO -> Unit
+                        StudioToolId.MAPS,
+                        StudioToolId.MUSIC_DETECTOR,
+                        StudioToolId.VELOCITY_STUDIO,
+                        StudioToolId.IMAGE_STUDIO,
+                        StudioToolId.SOUND_EXTRACTOR,
+                        StudioToolId.SONG_DOWNLOADER,
+                        StudioToolId.COMPRESSOR,
+                        StudioToolId.CAPTIONS_STUDIO -> Unit
                     }
                 }
             }
@@ -858,6 +895,8 @@ private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color
     StudioToolId.MUSIC_DETECTOR -> Triple(Icons.Outlined.MusicNote, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.VELOCITY_STUDIO -> Triple(Icons.Outlined.ShowChart, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.IMAGE_STUDIO -> Triple(Icons.Outlined.AspectRatio, ClipperMagenta, ClipperMagentaSoft)
+    StudioToolId.SOUND_EXTRACTOR -> Triple(Icons.Outlined.AudioFile, ClipperEmerald, ClipperEmeraldSoft)
+    StudioToolId.SONG_DOWNLOADER -> Triple(Icons.Outlined.LibraryMusic, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.TRIMMER -> Triple(Icons.Outlined.ContentCut, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.SPEED_RAMP -> Triple(Icons.Outlined.Speed, ClipperCyan, ClipperCyanSoft)
     StudioToolId.COLOR_GRADE -> Triple(Icons.Outlined.ColorLens, ClipperMagenta, ClipperMagentaSoft)

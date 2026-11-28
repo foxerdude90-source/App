@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -314,18 +315,39 @@ object ImageStudioEngine {
 
     /**
      * Decodes a gallery image Uri cleanly downsampled to [maxEdge] and auto-rotated via EXIF orientation.
+     * Uses Android ImageDecoder on API 28+ for single-pass PhotoPicker/HEIC/AVIF decoding with BitmapFactory fallback.
      */
     suspend fun decodeOrientedBitmap(
         context: Context,
         uri: Uri,
         maxEdge: Int = 2048,
     ): Bitmap = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = runCatching {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width.coerceAtLeast(1)
+                    val h = info.size.height.coerceAtLeast(1)
+                    val longest = max(w, h)
+                    if (longest > maxEdge) {
+                        val scale = maxEdge.toFloat() / longest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).roundToInt().coerceAtLeast(1),
+                            (h * scale).roundToInt().coerceAtLeast(1),
+                        )
+                    }
+                }
+            }.getOrNull()
+            if (decoded != null) return@withContext decoded
+        }
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val srcW = bounds.outWidth.coerceAtLeast(1)
         val srcH = bounds.outHeight.coerceAtLeast(1)
         var inSample = 1
-        while (max(srcW / inSample, srcH / inSample) > maxEdge * 2) {
+        while (max(srcW / inSample, srcH / inSample) > maxEdge) {
             inSample *= 2
         }
         val opts = BitmapFactory.Options().apply {
@@ -348,17 +370,42 @@ object ImageStudioEngine {
         }
 
         val matrix = Matrix()
+        var needsMatrix = true
         when (exifOrientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
-            else -> return@withContext raw
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> needsMatrix = false
         }
-        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
-        if (rotated !== raw) raw.recycle()
-        rotated
+        val oriented = if (needsMatrix) {
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+                if (it !== raw) raw.recycle()
+            }
+        } else {
+            raw
+        }
+
+        val longest = max(oriented.width, oriented.height)
+        if (longest > maxEdge) {
+            val scale = maxEdge.toFloat() / longest.toFloat()
+            val sw = (oriented.width * scale).roundToInt().coerceAtLeast(1)
+            val sh = (oriented.height * scale).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(oriented, sw, sh, true).also {
+                if (it !== oriented) oriented.recycle()
+            }
+        } else {
+            oriented
+        }
     }
 
     /**
@@ -369,6 +416,7 @@ object ImageStudioEngine {
         source: Bitmap,
         config: ImageRatioConfig,
         previewMaxEdge: Int? = null,
+        precomputedPalette: List<PaletteSwatch> = emptyList(),
     ): Bitmap {
         val transformed = applyRotateAndFlip(
             source = source,
@@ -398,7 +446,9 @@ object ImageStudioEngine {
         val canvas = Canvas(output)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
 
-        val palette by lazy { extractDominantPalette(transformed, swatchCount = 3) }
+        val palette by lazy {
+            precomputedPalette.ifEmpty { extractDominantPalette(transformed, swatchCount = 3) }
+        }
 
         // 1. Backdrop Layer
         when (config.fitMode) {

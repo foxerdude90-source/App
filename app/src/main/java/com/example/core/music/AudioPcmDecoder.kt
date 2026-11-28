@@ -256,8 +256,7 @@ object AudioPcmDecoder {
         val bufferSize = minBuf * 2
 
         val recorder = AudioRecord(
-            MediaRecorder.AudioSource.UNPROCESSED.takeIf { android.os.Build.VERSION.SDK_INT >= 24 }
-                ?: MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.MIC,
             sampleRateHz,
             channelConfig,
             encoding,
@@ -267,7 +266,7 @@ object AudioPcmDecoder {
             else {
                 rec.release()
                 AudioRecord(
-                    MediaRecorder.AudioSource.MIC,
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
                     sampleRateHz,
                     channelConfig,
                     encoding,

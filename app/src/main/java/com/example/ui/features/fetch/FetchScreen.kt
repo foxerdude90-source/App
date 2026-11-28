@@ -1401,15 +1401,6 @@ private fun InlineAudioAndSongInspectorPanel(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    song.chromaprintSignature?.takeIf { it.isNotBlank() }?.let { sig ->
-                                        Text(
-                                            text = "Chromaprint: ${ChromaprintEngine.formatSignaturePreview(sig)}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                            color = ClipperCyan,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
                                 }
                                 if (!song.previewAudioUrl.isNullOrBlank()) {
                                     Surface(

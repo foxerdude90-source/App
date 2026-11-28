@@ -15,7 +15,9 @@ import com.example.core.media.ImageCompressorEngine
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +70,9 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
     private var combinedDetectedMask: ByteArray? = null
     private val undoStack = ArrayDeque<ByteArray>()
     private val redoStack = ArrayDeque<ByteArray>()
+    private var loadJob: Job? = null
+    private var segmentJob: Job? = null
+    private var recomposeJob: Job? = null
 
     companion object {
         private const val MAX_WORK_EDGE_PX = 1080
@@ -75,7 +80,10 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun loadImage(uri: Uri) {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        segmentJob?.cancel()
+        recomposeJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -114,6 +122,11 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Loaded ${bmp.width}×${bmp.height}px. Tap AI Subject Remover to isolate any foreground object.",
                     )
                 }
+            } catch (ce: CancellationException) {
+                if (loadJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isProcessing = false) }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Failed to decode image.")
@@ -171,7 +184,8 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
     fun runAiSubjectDetect() {
         val src = _uiState.value.sourceBitmap ?: return
         val sens = _uiState.value.objectSensitivity
-        viewModelScope.launch {
+        segmentJob?.cancel()
+        segmentJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isProcessing = true,
@@ -195,6 +209,11 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                     res.combinedMask,
                     "${res.engineUsed}: isolated ${res.subjects.size.coerceAtLeast(1)} subject(s) ($pctStr kept).",
                 )
+            } catch (ce: CancellationException) {
+                if (segmentJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isProcessing = false) }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Subject segmentation failed.")
@@ -218,7 +237,8 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
 
     fun runAiPortraitDetect() {
         val src = _uiState.value.sourceBitmap ?: return
-        viewModelScope.launch {
+        segmentJob?.cancel()
+        segmentJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(isProcessing = true, statusMessage = "Running bundled offline ML Portrait AI...", errorMessage = null)
             }
@@ -241,6 +261,11 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 commitMask(mask, "Offline Portrait AI mask applied (${String.format(Locale.US, "%.1f%%", ratio * 100f)} kept).")
+            } catch (ce: CancellationException) {
+                if (segmentJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isProcessing = false) }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Portrait segmentation failed.")
@@ -253,7 +278,8 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
         val src = _uiState.value.sourceBitmap ?: return
         val pixels = sourcePixels ?: return
         val sens = _uiState.value.objectSensitivity
-        viewModelScope.launch {
+        segmentJob?.cancel()
+        segmentJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(isProcessing = true, statusMessage = "Running Edge-Barrier CIELAB object segmentation...", errorMessage = null)
             }
@@ -269,6 +295,11 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 commitMask(mask, "Edge-Barrier cutout applied (ΔE = ${sens.toInt()}, ${String.format(Locale.US, "%.1f%%", pct)} kept).")
+            } catch (ce: CancellationException) {
+                if (segmentJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isProcessing = false) }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Object detection failed.")
@@ -430,6 +461,9 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                         statusMessage = "Exported PNG (${MediaStoreSaver.formatByteSize(saved.sizeBytes)})",
                     )
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isProcessing = false) }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Failed to export PNG.")
@@ -453,7 +487,8 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
         val mask = currentMask ?: return
         val style = _uiState.value.backgroundStyle
         val decontaminate = _uiState.value.decontaminateEdges
-        viewModelScope.launch {
+        recomposeJob?.cancel()
+        recomposeJob = viewModelScope.launch {
             val composed = withContext(Dispatchers.Default) {
                 val cleanSource = if (decontaminate) {
                     SubjectSegmentationEngine.decontaminateEdgeColors(src, mask)
@@ -476,5 +511,12 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+    }
+
+    override fun onCleared() {
+        loadJob?.cancel()
+        segmentJob?.cancel()
+        recomposeJob?.cancel()
+        super.onCleared()
     }
 }

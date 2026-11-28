@@ -19,6 +19,26 @@ object MusicHistoryVaultStore {
     private const val MAX_VAULT_TRACKS = 25
     private const val MAX_HASHES_PER_TRACK = 1800
 
+    private val GENERIC_TITLES = setOf(
+        "live microphone capture",
+        "live microphone",
+        "custom audio",
+        "selected media",
+        "clip window",
+        "unknown",
+    )
+
+    fun isGenericCaptureLabel(title: String, artist: String = ""): Boolean {
+        val normTitle = title.trim().lowercase()
+        val normArtist = artist.trim().lowercase()
+        if (normTitle.isBlank()) return true
+        if (normTitle in GENERIC_TITLES) return true
+        if (normTitle.startsWith("live microphone") || (normArtist == "custom audio" && normTitle.contains("capture"))) {
+            return true
+        }
+        return false
+    }
+
     fun loadHistory(context: Context): List<IdentifiedSong> {
         val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_HISTORY_JSON, null) ?: return emptyList()
@@ -27,6 +47,9 @@ object MusicHistoryVaultStore {
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title")
+                    val artist = o.optString("artist")
+                    if (isGenericCaptureLabel(title, artist)) continue
                     val source = runCatching {
                         MusicMatchSource.valueOf(o.optString("matchSource", MusicMatchSource.CATALOG_MATCH.name))
                     }.getOrDefault(MusicMatchSource.CATALOG_MATCH)
@@ -78,6 +101,7 @@ object MusicHistoryVaultStore {
 
     fun saveSongToHistory(context: Context, song: IdentifiedSong): List<IdentifiedSong> {
         val current = loadHistory(context).toMutableList()
+        if (isGenericCaptureLabel(song.title, song.artist)) return current
         // Deduplicate by normalized title + artist
         current.removeAll {
             it.title.equals(song.title, ignoreCase = true) &&
@@ -167,6 +191,9 @@ object MusicHistoryVaultStore {
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("title")
+                    val artist = o.optString("artist")
+                    if (isGenericCaptureLabel(title, artist)) continue
                     val hashesPacked = o.optString("hashesPacked", "")
                     val hashes = unpackHashes(hashesPacked)
                     val cpSig = o.optString("chromaprintSignature").takeIf { it.isNotBlank() }
@@ -193,6 +220,7 @@ object MusicHistoryVaultStore {
 
     fun saveTrackToVault(context: Context, entry: VaultTrackEntry): List<VaultTrackEntry> {
         val current = loadVault(context).toMutableList()
+        if (isGenericCaptureLabel(entry.title, entry.artist)) return current
         current.removeAll { it.id == entry.id || (it.title.equals(entry.title, true) && it.artist.equals(entry.artist, true)) }
         val boundedEntry = entry.copy(hashes = entry.hashes.take(MAX_HASHES_PER_TRACK))
         current.add(0, boundedEntry)

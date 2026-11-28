@@ -106,6 +106,7 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
     private var activeBatchProcessId: String? = null
     private var activeSongScanJob: Job? = null
     private var activeSongScanProcessId: String? = null
+    private var inlinePreviewJob: Job? = null
     private var inlinePreviewPlayer: MediaPlayer? = null
 
     fun selectMode(mode: FetchWorkspaceMode) {
@@ -113,7 +114,24 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onUrlChanged(value: String) {
-        _uiState.update { it.copy(urlInput = value, errorMessage = null) }
+        _uiState.update { current ->
+            val urlChanged = value.trim() != current.urlInput.trim()
+            if (urlChanged && current.metadata != null) {
+                cancelInlineSongScan()
+                stopInlineSongPreview()
+            }
+            current.copy(
+                urlInput = value,
+                errorMessage = null,
+                metadata = if (urlChanged) null else current.metadata,
+                selectedQuality = if (urlChanged) null else current.selectedQuality,
+                savedResult = if (urlChanged) null else current.savedResult,
+                detectedSong = if (urlChanged) null else current.detectedSong,
+                detectedSongTelemetry = if (urlChanged) null else current.detectedSongTelemetry,
+                songDetectionNotice = if (urlChanged) null else current.songDetectionNotice,
+                showInlineLyrics = if (urlChanged) false else current.showInlineLyrics,
+            )
+        }
     }
 
     fun clearUrl() {
@@ -500,8 +518,9 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         stopInlineSongPreview()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        inlinePreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            var createdPlayer: MediaPlayer? = null
+            try {
                 val player = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
@@ -510,23 +529,36 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                             .build(),
                     )
                     setDataSource(url)
-                    setOnCompletionListener {
-                        _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
-                        runCatching { release() }
-                        inlinePreviewPlayer = null
+                    setOnCompletionListener { mp ->
+                        if (inlinePreviewPlayer === mp) {
+                            _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
+                            inlinePreviewPlayer = null
+                        }
+                        runCatching { mp.release() }
                     }
                     setOnErrorListener { mp, _, _ ->
-                        _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
+                        if (inlinePreviewPlayer === mp) {
+                            _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
+                            inlinePreviewPlayer = null
+                        }
                         runCatching { mp.release() }
-                        inlinePreviewPlayer = null
                         true
                     }
                     prepare()
-                    start()
+                }
+                createdPlayer = player
+                if (!isActive) {
+                    runCatching { player.release() }
+                    return@launch
                 }
                 inlinePreviewPlayer = player
+                player.start()
                 _uiState.update { it.copy(isPlayingInlineSongPreview = true) }
-            }.onFailure {
+            } catch (ce: CancellationException) {
+                runCatching { createdPlayer?.release() }
+                throw ce
+            } catch (_: Throwable) {
+                runCatching { createdPlayer?.release() }
                 _uiState.update { it.copy(isPlayingInlineSongPreview = false) }
             }
         }
@@ -540,6 +572,8 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stopInlineSongPreview() {
+        inlinePreviewJob?.cancel()
+        inlinePreviewJob = null
         runCatching {
             inlinePreviewPlayer?.stop()
             inlinePreviewPlayer?.release()
@@ -701,6 +735,9 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                         localProbed = probed,
                     )
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isFetchingInfo = false) }
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -751,6 +788,9 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                         savedResult = saved,
                     )
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isDownloading = false, downloadProgress = -1f) }
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(

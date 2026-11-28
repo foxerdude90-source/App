@@ -225,7 +225,7 @@ object AudioAcousticDspEngine {
     /**
      * Removes DC offset and normalizes RMS loudness safely with tanh soft ceiling.
      */
-    fun normalizeAndRemoveDc(samples: FloatArray, targetRms: Float = 0.16f): FloatArray {
+    fun normalizeAndRemoveDc(samples: FloatArray, targetRms: Float = 0.20f): FloatArray {
         if (samples.isEmpty()) return FloatArray(0)
         var mean = 0.0
         for (s in samples) mean += s
@@ -239,7 +239,7 @@ object AudioAcousticDspEngine {
         }
         val rms = sqrt(sumSq / samples.size).toFloat()
         if (rms < 1e-6f) return centered
-        val gain = (targetRms / rms).coerceIn(0.15f, 18f)
+        val gain = (targetRms / rms).coerceIn(0.15f, 28f)
         return FloatArray(centered.size) { i ->
             val scaled = centered[i] * gain
             // Soft ceiling prevents clipping buzz
@@ -908,7 +908,7 @@ object AudioAcousticDspEngine {
         if (sectionsBytes.isEmpty()) return null
 
         body.write(intToLeBytes(0x40000000))
-        body.write(intToLeBytes(sectionsBytes.size + 8))
+        body.write(intToLeBytes(sectionsBytes.size))
         body.write(sectionsBytes)
         val bodyBytes = body.toByteArray()
 
@@ -916,7 +916,7 @@ object AudioAcousticDspEngine {
         val header = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN)
         header.putInt(0xCAFE2580.toInt()) // magic1
         header.putInt(0)                  // crc32 placeholder
-        header.putInt(bodyBytes.size + 48 - 48 + 32) // size_minus_header
+        header.putInt(bodyBytes.size)     // size_minus_header
         header.putInt(0x94119C00.toInt()) // magic2
         header.putInt(0); header.putInt(0); header.putInt(0) // void1
         header.putInt(3 shl 27)           // shifted_sample_rate_id (3 = 16000Hz)

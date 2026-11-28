@@ -16,6 +16,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.example.core.music.DetectedAudioFileInfo
 import java.io.File
 import java.util.Locale
+import java.util.UUID
 
 enum class QualityTrackType(val label: String) {
     AUTO("Recommended"),
@@ -290,43 +291,44 @@ object YoutubeDlMediaEngine {
         val sanitizedUrl = sanitizeMediaUrl(originalUrl)
         ensureInitialized(context)
 
-        val jobDir = File(context.cacheDir, "clipper_aud_scan_${System.currentTimeMillis()}").apply {
+        val jobId = UUID.randomUUID().toString()
+        val jobDir = File(context.cacheDir, "clipper_aud_scan_$jobId").apply {
             mkdirs()
         }
-        val outputTemplate = File(jobDir, "sample.%(ext)s").absolutePath
-        val request = YoutubeDLRequest(sanitizedUrl).apply {
-            addOption("--no-playlist")
-            addOption("--no-warnings")
-            addOption("--socket-timeout", "20")
-            addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best[ext=mp4]/best")
-            if (ffmpegReady) {
-                addOption("--download-sections", "*0-$maxDurationSec")
-                addOption("-x")
-                addOption("--audio-format", "m4a")
-                addOption("--audio-quality", "5")
+        try {
+            val outputTemplate = File(jobDir, "sample.%(ext)s").absolutePath
+            val request = YoutubeDLRequest(sanitizedUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "20")
+                addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best[ext=mp4]/best")
+                if (ffmpegReady) {
+                    addOption("--download-sections", "*0-$maxDurationSec")
+                    addOption("-x")
+                    addOption("--audio-format", "m4a")
+                    addOption("--audio-quality", "5")
+                }
+                addOption("-o", outputTemplate)
+                attachCommonReliabilityAndCookieOptions(context, this)
             }
-            addOption("-o", outputTemplate)
-            attachCommonReliabilityAndCookieOptions(context, this)
+
+            YoutubeDL.getInstance().execute(request, processId) { _, _, _ -> }
+
+            val produced = jobDir.listFiles()
+                ?.filter { f ->
+                    f.isFile && f.length() > 0L &&
+                        !f.name.endsWith(".part", true) &&
+                        !f.name.endsWith(".ytdl", true)
+                }
+                ?.maxByOrNull { it.length() }
+                ?: error("Could not extract audio sample from this media URL.")
+
+            val standalone = File(context.cacheDir, "clipper_scan_${jobId}.${produced.extension.ifBlank { "m4a" }}")
+            produced.copyTo(standalone, overwrite = true)
+            standalone
+        } finally {
+            jobDir.deleteRecursively()
         }
-
-        YoutubeDL.getInstance().execute(request, processId) { _, _, _ -> }
-
-        val produced = jobDir.listFiles()
-            ?.filter { f ->
-                f.isFile && f.length() > 0L &&
-                    !f.name.endsWith(".part", true) &&
-                    !f.name.endsWith(".ytdl", true)
-            }
-            ?.maxByOrNull { it.length() }
-            ?: run {
-                jobDir.deleteRecursively()
-                error("Could not extract audio sample from this media URL.")
-            }
-
-        val standalone = File(context.cacheDir, "clipper_scan_${System.currentTimeMillis()}.${produced.extension.ifBlank { "m4a" }}")
-        produced.copyTo(standalone, overwrite = true)
-        jobDir.deleteRecursively()
-        standalone
     }
 
     private fun readStringMember(target: Any, getterName: String, fieldName: String): String? {
@@ -375,7 +377,7 @@ object YoutubeDlMediaEngine {
         val sanitizedUrl = sanitizeMediaUrl(originalUrl)
         ensureInitialized(context)
 
-        val jobDir = File(context.cacheDir, "ytdl_job_${System.currentTimeMillis()}").apply {
+        val jobDir = File(context.cacheDir, "ytdl_job_${UUID.randomUUID()}").apply {
             mkdirs()
         }
 
@@ -442,6 +444,98 @@ object YoutubeDlMediaEngine {
                 sourceFile = downloadedFile,
                 displayName = displayName,
                 mimeType = mimeType,
+            )
+        } finally {
+            jobDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * Fetches and extracts the FULL audio track from any online video URL or `ytsearch1:` query,
+     * transcodes to the user's chosen [AudioExportFormat] & [AudioExportQuality], optionally embeds
+     * metadata/cover art, and saves the audio file into Music/Clipper (or Downloads fallback).
+     */
+    suspend fun extractAndSaveFullAudio(
+        context: Context,
+        targetUrlOrSearch: String,
+        format: AudioExportFormat,
+        quality: AudioExportQuality,
+        titleHint: String,
+        embedMetadataAndArt: Boolean,
+        processId: String,
+        onProgress: (DownloadProgressUpdate) -> Unit,
+    ): SavedMediaResult = withContext(Dispatchers.IO) {
+        val resolvedTarget = if (targetUrlOrSearch.trim().startsWith("ytsearch", ignoreCase = true)) {
+            targetUrlOrSearch.trim()
+        } else {
+            sanitizeMediaUrl(targetUrlOrSearch)
+        }
+        ensureInitialized(context)
+
+        val jobDir = File(context.cacheDir, "clipper_aud_full_${UUID.randomUUID()}").apply {
+            mkdirs()
+        }
+
+        try {
+            val outputTemplate = File(jobDir, "%(title).80B.%(ext)s").absolutePath
+            val request = YoutubeDLRequest(resolvedTarget).apply {
+                addOption("--no-playlist")
+                addOption("--no-mtime")
+                addOption("--newline")
+                addOption("--restrict-filenames")
+                AudioExportHelper.buildYtDlpAudioExtractionArgs(
+                    format = format,
+                    quality = quality,
+                    embedMetadataAndArt = embedMetadataAndArt,
+                    hasFfmpeg = ffmpegReady,
+                ).forEach { (flag, value) ->
+                    if (value == null) addOption(flag) else addOption(flag, value)
+                }
+                addOption("-o", outputTemplate)
+                attachCommonReliabilityAndCookieOptions(context, this)
+            }
+
+            onProgress(DownloadProgressUpdate(-1f, -1L, "Fetching full audio stream..."))
+
+            YoutubeDL.getInstance().execute(request, processId) { progress, etaInSeconds, line ->
+                val cleanLine = line.trim().take(120)
+                val fraction = if (progress >= 0f) (progress / 100f).coerceIn(0f, 1f) else -1f
+                onProgress(
+                    DownloadProgressUpdate(
+                        progressFraction = fraction,
+                        etaSeconds = etaInSeconds,
+                        statusLine = cleanLine.ifBlank {
+                            if (progress >= 0f) String.format(Locale.US, "Extracting %.1f%%", progress)
+                            else "Converting to ${format.label}..."
+                        },
+                    ),
+                )
+            }
+
+            val producedFile = jobDir.listFiles()
+                ?.filter { file ->
+                    file.isFile &&
+                        file.length() > 0L &&
+                        !file.name.endsWith(".part", ignoreCase = true) &&
+                        !file.name.endsWith(".ytdl", ignoreCase = true) &&
+                        !file.name.endsWith(".temp", ignoreCase = true) &&
+                        !file.name.endsWith(".webp", ignoreCase = true) &&
+                        !file.name.endsWith(".jpg", ignoreCase = true) &&
+                        !file.name.endsWith(".png", ignoreCase = true)
+                }
+                ?.maxByOrNull { it.length() }
+                ?: error("Audio extraction completed without producing an audio file.")
+
+            onProgress(DownloadProgressUpdate(0.98f, 0L, "Saving ${format.label} to device..."))
+
+            val actualExt = producedFile.extension.lowercase(Locale.US).ifBlank { format.ext }
+            val fallbackTitle = producedFile.nameWithoutExtension.ifBlank { "Clipper_Audio" }
+            AudioExportHelper.saveAudioToDevice(
+                context = context,
+                sourceFile = producedFile,
+                displayBaseName = titleHint.ifBlank { fallbackTitle },
+                format = format,
+                actualExt = actualExt,
             )
         } finally {
             jobDir.deleteRecursively()
@@ -728,7 +822,8 @@ object YoutubeDlMediaEngine {
         "mov" -> "video/quicktime"
         "m4a", "aac" -> "audio/mp4"
         "mp3" -> "audio/mpeg"
-        "opus", "ogg" -> "audio/ogg"
+        "opus" -> "audio/opus"
+        "ogg", "oga" -> "audio/ogg"
         "wav" -> "audio/wav"
         "flac" -> "audio/flac"
         else -> "application/octet-stream"

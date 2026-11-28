@@ -70,8 +70,8 @@ data class ImageStudioUiState(
 ) {
     val predictedRatioDimensions: Pair<Int, Int>
         get() = ImageStudioEngine.computeRatioOutputDimensions(
-            srcWidth = sourceWidth.coerceAtLeast(1080),
-            srcHeight = sourceHeight.coerceAtLeast(1080),
+            srcWidth = if (sourceWidth > 0) sourceWidth else 1080,
+            srcHeight = if (sourceHeight > 0) sourceHeight else 1080,
             ratioW = ratioConfig.effectiveRatioW,
             ratioH = ratioConfig.effectiveRatioH,
             resolution = ratioConfig.resolution,
@@ -83,7 +83,12 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(ImageStudioUiState())
     val uiState: StateFlow<ImageStudioUiState> = _uiState.asStateFlow()
 
-    private var previewJob: Job? = null
+    private var loadPhotoJob: Job? = null
+    private var loadCollageJob: Job? = null
+    private var exifPaletteJob: Job? = null
+    private var ratioPreviewJob: Job? = null
+    private var filterPreviewJob: Job? = null
+    private var collagePreviewJob: Job? = null
     private var exportJob: Job? = null
 
     fun selectMode(mode: ImageStudioMode) {
@@ -97,32 +102,71 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun loadSinglePhoto(uri: Uri) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isWorking = true, statusLabel = "Loading photo...", errorMessage = null, savedResult = null) }
+        loadPhotoJob?.cancel()
+        exifPaletteJob?.cancel()
+        ratioPreviewJob?.cancel()
+        filterPreviewJob?.cancel()
+
+        loadPhotoJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    photoUri = uri,
+                    exifReport = null,
+                    paletteSwatches = emptyList(),
+                    isWorking = true,
+                    statusLabel = "Loading preview...",
+                    errorMessage = null,
+                    savedResult = null,
+                )
+            }
             try {
-                val bmp = ImageStudioEngine.decodeOrientedBitmap(getApplication(), uri, maxEdge = 1600)
-                val exif = ImageStudioEngine.inspectPhotoExif(getApplication(), uri)
-                val palette = withContext(Dispatchers.Default) {
-                    ImageStudioEngine.extractDominantPalette(bmp, swatchCount = 6)
+                val bmp = ImageStudioEngine.decodeOrientedBitmap(getApplication(), uri, maxEdge = 960)
+                val cfg = _uiState.value.ratioConfig
+                val initialRatioPreview = withContext(Dispatchers.Default) {
+                    ImageStudioEngine.renderImageRatio(
+                        source = bmp,
+                        config = cfg,
+                        previewMaxEdge = 640,
+                    )
                 }
+
+                // Publish source + ratio preview immediately so user sees the image right away
                 _uiState.update {
                     it.copy(
                         photoUri = uri,
                         sourceBitmap = bmp,
-                        sourceWidth = exif.width.takeIf { w -> w > 0 } ?: bmp.width,
-                        sourceHeight = exif.height.takeIf { h -> h > 0 } ?: bmp.height,
-                        exifReport = exif,
-                        paletteSwatches = palette,
+                        sourceWidth = bmp.width,
+                        sourceHeight = bmp.height,
+                        ratioPreview = initialRatioPreview,
+                        filterPreview = null,
                         isWorking = false,
                         statusLabel = "",
                     )
                 }
-                refreshRatioPreview(debounceMs = 0L)
+
+                // Compute filter preview and EXIF + palette in background without blocking or cancelling Ratio
                 refreshFilterPreview(debounceMs = 0L)
+                exifPaletteJob = viewModelScope.launch {
+                    val exif = ImageStudioEngine.inspectPhotoExif(getApplication(), uri)
+                    val palette = withContext(Dispatchers.Default) {
+                        ImageStudioEngine.extractDominantPalette(bmp, swatchCount = 6)
+                    }
+                    _uiState.update {
+                        it.copy(
+                            sourceWidth = exif.width.takeIf { w -> w > 0 } ?: bmp.width,
+                            sourceHeight = exif.height.takeIf { h -> h > 0 } ?: bmp.height,
+                            exifReport = exif,
+                            paletteSwatches = palette,
+                        )
+                    }
+                }
             } catch (ce: CancellationException) {
+                if (loadPhotoJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isWorking = false, statusLabel = "") }
+                }
                 throw ce
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isWorking = false, errorMessage = t.message ?: "Could not load photo.") }
+                _uiState.update { it.copy(isWorking = false, statusLabel = "", errorMessage = t.message ?: "Could not load photo.") }
             }
         }
     }
@@ -194,11 +238,17 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
     private fun refreshRatioPreview(debounceMs: Long) {
         val src = _uiState.value.sourceBitmap ?: return
         val cfg = _uiState.value.ratioConfig
-        previewJob?.cancel()
-        previewJob = viewModelScope.launch {
+        val cachedPalette = _uiState.value.paletteSwatches
+        ratioPreviewJob?.cancel()
+        ratioPreviewJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val rendered = withContext(Dispatchers.Default) {
-                ImageStudioEngine.renderImageRatio(src, cfg, previewMaxEdge = 720)
+                ImageStudioEngine.renderImageRatio(
+                    source = src,
+                    config = cfg,
+                    previewMaxEdge = 640,
+                    precomputedPalette = cachedPalette,
+                )
             }
             _uiState.update { it.copy(ratioPreview = rendered) }
         }
@@ -249,7 +299,8 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
 
     fun addCollagePhotos(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch {
+        loadCollageJob?.cancel()
+        loadCollageJob = viewModelScope.launch {
             _uiState.update { it.copy(isWorking = true, statusLabel = "Loading collage photos...", errorMessage = null) }
             try {
                 val loaded = uris.take(6).map { uri ->
@@ -272,15 +323,20 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
                 }
                 refreshCollagePreview()
             } catch (ce: CancellationException) {
+                if (loadCollageJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isWorking = false, statusLabel = "") }
+                }
                 throw ce
             } catch (t: Throwable) {
-                _uiState.update { it.copy(isWorking = false, errorMessage = t.message ?: "Failed to load collage photos.") }
+                _uiState.update { it.copy(isWorking = false, statusLabel = "", errorMessage = t.message ?: "Failed to load collage photos.") }
             }
         }
     }
 
     fun clearCollagePhotos() {
-        _uiState.update { it.copy(collageBitmaps = emptyList(), collagePreview = null, savedResult = null) }
+        loadCollageJob?.cancel()
+        collagePreviewJob?.cancel()
+        _uiState.update { it.copy(collageBitmaps = emptyList(), collagePreview = null, savedResult = null, isWorking = false, statusLabel = "") }
     }
 
     fun shuffleCollageOrder() {
@@ -301,10 +357,10 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
         val photos = _uiState.value.collageBitmaps
         if (photos.isEmpty()) return
         val cfg = _uiState.value.collageConfig
-        previewJob?.cancel()
-        previewJob = viewModelScope.launch {
+        collagePreviewJob?.cancel()
+        collagePreviewJob = viewModelScope.launch {
             val rendered = withContext(Dispatchers.Default) {
-                ImageStudioEngine.renderCollage(photos, cfg, previewMaxEdge = 720)
+                ImageStudioEngine.renderCollage(photos, cfg, previewMaxEdge = 640)
             }
             _uiState.update { it.copy(collagePreview = rendered) }
         }
@@ -378,12 +434,12 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
     private fun refreshFilterPreview(debounceMs: Long) {
         val src = _uiState.value.sourceBitmap ?: return
         val cfg = _uiState.value.filterConfig
-        previewJob?.cancel()
-        previewJob = viewModelScope.launch {
+        filterPreviewJob?.cancel()
+        filterPreviewJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val rendered = withContext(Dispatchers.Default) {
-                val previewBase = if (maxOf(src.width, src.height) > 760) {
-                    val scale = 760f / maxOf(src.width, src.height).toFloat()
+                val previewBase = if (maxOf(src.width, src.height) > 680) {
+                    val scale = 680f / maxOf(src.width, src.height).toFloat()
                     Bitmap.createScaledBitmap(src, (src.width * scale).toInt().coerceAtLeast(32), (src.height * scale).toInt().coerceAtLeast(32), true)
                 } else {
                     src
@@ -470,5 +526,16 @@ class ImageStudioViewModel(application: Application) : AndroidViewModel(applicat
                 temp.delete()
             }
         }
+    }
+
+    override fun onCleared() {
+        loadPhotoJob?.cancel()
+        loadCollageJob?.cancel()
+        exifPaletteJob?.cancel()
+        ratioPreviewJob?.cancel()
+        filterPreviewJob?.cancel()
+        collagePreviewJob?.cancel()
+        exportJob?.cancel()
+        super.onCleared()
     }
 }

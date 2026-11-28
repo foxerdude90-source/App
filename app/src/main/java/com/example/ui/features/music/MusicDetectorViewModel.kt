@@ -42,7 +42,7 @@ data class MusicDetectorUiState(
     val inputMode: MusicInputMode = MusicInputMode.LIVE_MIC,
     val urlInput: String = "",
     val lyricInput: String = "",
-    val selectedDspMode: AudioDspFilterMode = AudioDspFilterMode.CLEAN_DENOISE,
+    val selectedDspMode: AudioDspFilterMode = AudioDspFilterMode.FULL_MIX,
     val listenDurationSec: Float = 6.0f,
     // Loaded PCM clip window controls (for 2-4s snippet targeting)
     val hasLoadedAudio: Boolean = false,
@@ -98,6 +98,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     private var activeScanJob: Job? = null
     private var activeProcessId: String? = null
     private var dspPreviewJob: Job? = null
+    private var songPreviewJob: Job? = null
     private var previewPlayer: MediaPlayer? = null
 
     fun selectInputMode(mode: MusicInputMode) {
@@ -541,6 +542,9 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                         },
                     )
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isAnalyzing = false, statusLine = "") }
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -609,8 +613,9 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
             return
         }
         stopPreviewPlayers()
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+        songPreviewJob = viewModelScope.launch(Dispatchers.IO) {
+            var createdPlayer: MediaPlayer? = null
+            try {
                 val player = MediaPlayer().apply {
                     setAudioAttributes(
                         AudioAttributes.Builder()
@@ -619,23 +624,36 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                             .build(),
                     )
                     setDataSource(url)
-                    setOnCompletionListener {
-                        _uiState.update { it.copy(playingPreviewSongId = null) }
-                        runCatching { release() }
-                        previewPlayer = null
+                    setOnCompletionListener { mp ->
+                        if (previewPlayer === mp) {
+                            _uiState.update { it.copy(playingPreviewSongId = null) }
+                            previewPlayer = null
+                        }
+                        runCatching { mp.release() }
                     }
                     setOnErrorListener { mp, _, _ ->
-                        _uiState.update { it.copy(playingPreviewSongId = null) }
+                        if (previewPlayer === mp) {
+                            _uiState.update { it.copy(playingPreviewSongId = null) }
+                            previewPlayer = null
+                        }
                         runCatching { mp.release() }
-                        previewPlayer = null
                         true
                     }
                     prepare()
-                    start()
+                }
+                createdPlayer = player
+                if (!kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive.let { it == true }) {
+                    runCatching { player.release() }
+                    return@launch
                 }
                 previewPlayer = player
+                player.start()
                 _uiState.update { it.copy(playingPreviewSongId = song.id) }
-            }.onFailure { err ->
+            } catch (ce: CancellationException) {
+                runCatching { createdPlayer?.release() }
+                throw ce
+            } catch (err: Throwable) {
+                runCatching { createdPlayer?.release() }
                 _uiState.update {
                     it.copy(
                         playingPreviewSongId = null,
@@ -655,9 +673,13 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         val cpSig = _uiState.value.lastChromaprintSignature
         val cpSubs = _uiState.value.lastChromaprintSubfingerprints
         val title = customTitle.trim().ifBlank { _uiState.value.identifiedSong?.title ?: _uiState.value.loadedSourceTitle }
-        val artist = customArtist.trim().ifBlank { _uiState.value.identifiedSong?.artist ?: "Custom Audio" }
-        if ((hashes.isEmpty() && cpSubs.isEmpty()) || title.isBlank()) {
-            _uiState.update { it.copy(vaultNotice = "Analyze or load an audio clip first to index its Chromaprint & acoustic fingerprint.") }
+        val artist = customArtist.trim().ifBlank { _uiState.value.identifiedSong?.artist ?: "Unknown Artist" }
+        if (hashes.isEmpty() && cpSubs.isEmpty()) {
+            _uiState.update { it.copy(vaultNotice = "Analyze or load an audio clip first to save it to your Offline Vault.") }
+            return
+        }
+        if (MusicHistoryVaultStore.isGenericCaptureLabel(title, artist)) {
+            _uiState.update { it.copy(vaultNotice = "Enter the real song title before saving to your Offline Vault.") }
             return
         }
         val entry = VaultTrackEntry(
@@ -675,7 +697,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update {
             it.copy(
                 vaultTracks = updated,
-                vaultNotice = "Saved \"$title\" (${cpSubs.size} Chromaprint frames • ${hashes.size} landmarks) to Offline Vault.",
+                vaultNotice = "Saved \"$title\" to Offline Vault.",
             )
         }
     }
@@ -801,6 +823,8 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun stopSongPreviewPlayer() {
+        songPreviewJob?.cancel()
+        songPreviewJob = null
         runCatching {
             previewPlayer?.stop()
             previewPlayer?.release()
@@ -818,6 +842,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         activeProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
+        activeScanJob?.cancel()
         stopPreviewPlayers()
         super.onCleared()
     }

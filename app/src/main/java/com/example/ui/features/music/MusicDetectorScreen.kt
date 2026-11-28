@@ -525,13 +525,15 @@ fun MusicDetectorScreen(
                                 }
                             }
 
-                            val maxStart = (state.loadedDurationSec - 2.0f).coerceAtLeast(0.1f)
-                            Slider(
-                                value = state.windowStartSec.coerceIn(0f, maxStart),
-                                onValueChange = viewModel::setWindowStartSec,
-                                valueRange = 0f..maxStart,
-                                colors = SliderDefaults.colors(thumbColor = ClipperIndigo, activeTrackColor = ClipperIndigo),
-                            )
+                            val maxStart = (state.loadedDurationSec - state.windowDurationSec).coerceAtLeast(0f)
+                            if (maxStart > 0.25f) {
+                                Slider(
+                                    value = state.windowStartSec.coerceIn(0f, maxStart),
+                                    onValueChange = viewModel::setWindowStartSec,
+                                    valueRange = 0f..maxStart,
+                                    colors = SliderDefaults.colors(thumbColor = ClipperIndigo, activeTrackColor = ClipperIndigo),
+                                )
+                            }
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -700,7 +702,7 @@ fun MusicDetectorScreen(
                 item {
                     StudioCard {
                         Text(
-                            text = "Save Custom Track to Offline Vault (${state.lastHashes.size} landmarks)",
+                            text = "Save Track to Offline Vault",
                             style = MaterialTheme.typography.titleSmall,
                             color = InkObsidian,
                         )
@@ -824,7 +826,7 @@ fun MusicDetectorScreen(
 
                     if (state.vaultTracks.isEmpty()) {
                         Text(
-                            text = "Index any custom, unreleased, or favorite track here. Clipper stores its offline Chromaprint/AcoustID chroma subfingerprints + 2D spectral constellation hashes to identify it offline from any 2–4s sample.",
+                            text = "Save custom, unreleased, or favorite tracks here so Clipper can identify them offline from a short clip.",
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSlate,
                         )
@@ -837,15 +839,10 @@ fun MusicDetectorScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(vt.title, style = MaterialTheme.typography.titleSmall, color = InkObsidian, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val cpFrames = vt.chromaprintSubfingerprints.size
-                                    val metaSummary = if (cpFrames > 0) {
-                                        "${vt.artist} • $cpFrames Chromaprint • ${vt.hashes.size} landmarks"
-                                    } else {
-                                        "${vt.artist} • ${vt.hashes.size} landmarks"
-                                    }
+                                    val durLabel = if (vt.durationSec > 0f) " • ${vt.durationSec.toInt()}s" else ""
                                     Text(
-                                        text = metaSummary,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                        text = "${vt.artist}$durLabel • Saved offline track",
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = InkSlate,
                                     )
                                 }
@@ -1000,8 +997,8 @@ private fun LiveMicCapturePanel(
 
         Text(
             text = when {
-                isListening -> "Capturing ambient audio — handles noisy rooms, intros & buzzy vocals..."
-                isAnalyzing -> "Running STFT constellation fingerprint scan..."
+                isListening -> "Listening to ambient music..."
+                isAnalyzing -> "Identifying music..."
                 else -> "Tap to identify any song playing around you from a 3–10s sample"
             },
             style = MaterialTheme.typography.bodySmall,
@@ -1125,13 +1122,18 @@ private fun SpectrogramConstellationCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isLive) "LIVE 32-BAND FFT SPECTRUM" else "2D STFT CONSTELLATION LANDMARKS",
+                    text = if (isLive) "LIVE AUDIO SPECTRUM" else "AUDIO SPECTRUM",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                     color = Color(0xFF38BDF8),
                 )
                 telemetry?.let { t ->
+                    val summary = if (t.bpm > 0f) {
+                        "${t.musicalKey} • ${String.format(Locale.US, "%.0f", t.bpm)} BPM"
+                    } else {
+                        t.musicalKey
+                    }
                     Text(
-                        text = "${t.constellationPeakCount} peaks • ${t.constellationHashCount} hashes",
+                        text = summary,
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                         color = Color(0xFF94A3B8),
                     )
@@ -1221,51 +1223,6 @@ private fun SpectrogramConstellationCard(
                     DarkTelemetryPill("KEY", "${t.musicalKey} (${t.camelotCode})", Color(0xFFA78BFA))
                     DarkTelemetryPill("LUFS", String.format(Locale.US, "%.1f dB", t.loudnessLufs), Color(0xFF34D399))
                     DarkTelemetryPill("SNR", String.format(Locale.US, "%.1f dB", t.estimatedSnrDb), Color(0xFFFBBF24))
-                }
-            }
-
-            if (!isLive && !chromaprintSignature.isNullOrBlank()) {
-                Surface(
-                    color = Color(0xFF131D33),
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(0.75.dp, Color(0xFF334155)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("music_chromaprint_signature_card"),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "CHROMAPRINT / ACOUSTID • $chromaprintFrameCount FRAMES",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                color = Color(0xFF34D399),
-                            )
-                            Text(
-                                text = ChromaprintEngine.formatSignaturePreview(chromaprintSignature),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        IconButton(
-                            onClick = { onCopySignature(chromaprintSignature) },
-                            modifier = Modifier.size(34.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy Chromaprint signature",
-                                tint = Color(0xFF38BDF8),
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1379,15 +1336,6 @@ private fun IdentifiedSongHeroCard(
                         text = metaParts.joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
                         color = InkSlate,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!song.chromaprintSignature.isNullOrBlank()) {
-                    Text(
-                        text = "Chromaprint: ${ChromaprintEngine.formatSignaturePreview(song.chromaprintSignature)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                        color = ClipperCyan,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

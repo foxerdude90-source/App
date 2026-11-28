@@ -591,11 +591,11 @@ object ChromaprintEngine {
     fun matchSubfingerprints(
         query: IntArray,
         reference: IntArray,
-        maxBer: Float = 0.28f,
+        maxBer: Float = 0.22f,
     ): ChromaprintMatchResult? {
         if (query.isEmpty() || reference.isEmpty()) return null
         val minOverlap = min(query.size, reference.size).coerceAtLeast(1)
-        val minRequiredOverlap = min(minOverlap, 6)
+        val minRequiredOverlap = min(minOverlap, 10)
 
         var bestBer = 1.0f
         var bestOffset = 0
@@ -642,7 +642,7 @@ object ChromaprintEngine {
     fun matchAgainstVault(
         querySubfingerprints: IntArray,
         vaultTracks: List<VaultTrackEntry>,
-        maxBer: Float = 0.28f,
+        maxBer: Float = 0.22f,
     ): VaultMatchResult? {
         if (querySubfingerprints.isEmpty() || vaultTracks.isEmpty()) return null
         var bestEntry: VaultTrackEntry? = null

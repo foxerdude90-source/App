@@ -54,6 +54,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.ui.components.ClipperTopBar
+import com.example.ui.features.audio.SongDownloaderViewModel
+import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.captions.CaptionsViewModel
 import com.example.ui.features.compress.CompressViewModel
 import com.example.ui.features.cutout.CutoutScreen
@@ -142,6 +144,8 @@ fun ClipperApp(
     imageStudioViewModel: ImageStudioViewModel = viewModel(),
     mapsViewModel: MapsViewModel = viewModel(),
     musicDetectorViewModel: MusicDetectorViewModel = viewModel(),
+    soundExtractorViewModel: SoundExtractorViewModel = viewModel(),
+    songDownloaderViewModel: SongDownloaderViewModel = viewModel(),
 ) {
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
@@ -229,6 +233,8 @@ fun ClipperApp(
                         velocityViewModel = velocityViewModel,
                         imageStudioViewModel = imageStudioViewModel,
                         musicDetectorViewModel = musicDetectorViewModel,
+                        soundExtractorViewModel = soundExtractorViewModel,
+                        songDownloaderViewModel = songDownloaderViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -305,6 +311,8 @@ fun ClipperApp(
                     velocityViewModel = velocityViewModel,
                     imageStudioViewModel = imageStudioViewModel,
                     musicDetectorViewModel = musicDetectorViewModel,
+                    soundExtractorViewModel = soundExtractorViewModel,
+                    songDownloaderViewModel = songDownloaderViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -332,6 +340,8 @@ private fun ClipperTabContent(
     velocityViewModel: VelocityViewModel,
     imageStudioViewModel: ImageStudioViewModel,
     musicDetectorViewModel: MusicDetectorViewModel,
+    soundExtractorViewModel: SoundExtractorViewModel,
+    songDownloaderViewModel: SongDownloaderViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -360,6 +370,8 @@ private fun ClipperTabContent(
                 velocityViewModel = velocityViewModel,
                 imageStudioViewModel = imageStudioViewModel,
                 musicDetectorViewModel = musicDetectorViewModel,
+                soundExtractorViewModel = soundExtractorViewModel,
+                songDownloaderViewModel = songDownloaderViewModel,
                 modifier = Modifier.fillMaxSize(),
             )
         }

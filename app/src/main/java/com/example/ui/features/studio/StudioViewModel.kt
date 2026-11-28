@@ -43,6 +43,8 @@ enum class StudioToolId(
     MUSIC_DETECTOR("Song & Music Detector", "Music Recognition • Offline Chromaprint/AcoustID, 2–4s song ID & album art", "studio_tool_music_detector"),
     VELOCITY_STUDIO("Velocity Studio", "Beat-sync smooth slow-mo & custom CapCut curves", "studio_tool_velocity"),
     IMAGE_STUDIO("Image Ratio & Studio", "Any aspect ratio, collage grid, film filters & EXIF", "studio_tool_image_studio"),
+    SOUND_EXTRACTOR("Sound Extractor", "Extract full audio from any online video in any format", "studio_tool_sound_extractor"),
+    SONG_DOWNLOADER("Song Downloader", "Download any song by URL (YT Music, Spotify, SoundCloud)", "studio_tool_song_downloader"),
     TRIMMER("Precision Trimmer", "Filmstrip frame-accurate clip cutter", "studio_tool_trimmer"),
     SPEED_RAMP("Speed & Slow-Mo", "0.25×–4× speed with Sonic pitch lock", "studio_tool_speed"),
     COLOR_GRADE("GPU Color Grader", "GLSL LUTs, exposure, contrast & vignette", "studio_tool_color"),

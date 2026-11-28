@@ -81,6 +81,8 @@ class CaptionsViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to load video.") }
             }
@@ -195,6 +197,8 @@ class CaptionsViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to import SRT.") }
             }
@@ -257,6 +261,8 @@ class CaptionsViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 _uiState.update { it.copy(savedResult = saved, errorMessage = null) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Failed to export SRT.") }
             }

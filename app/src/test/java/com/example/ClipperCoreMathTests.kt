@@ -1101,12 +1101,145 @@ class ClipperCoreMathTests {
         // Video #5 triggers Rewarded Ad again (repeats every 2 distinct downloads)
         assertTrue(tracker.requiresRewardedAdFor(video5))
     }
+
+    @Test
+    fun audioExportHelper_buildsArgsForAllSupportedFormatsAndQualities() {
+        com.example.core.media.AudioExportFormat.entries.forEach { fmt ->
+            val args = com.example.core.media.AudioExportHelper.buildYtDlpAudioExtractionArgs(
+                format = fmt,
+                quality = com.example.core.media.AudioExportQuality.BEST,
+                embedMetadataAndArt = true,
+                hasFfmpeg = true,
+            )
+            assertTrue(args.any { it.first == "-f" && it.second == "bestaudio/best" })
+            assertTrue(args.any { it.first == "--audio-format" && it.second == fmt.ytDlpFormat })
+            assertTrue(args.any { it.first == "--audio-quality" && it.second == "0" })
+            assertEquals(fmt.supportsMetadataEmbed, args.any { it.first == "--embed-metadata" })
+            assertEquals(fmt.supportsThumbnailEmbed, args.any { it.first == "--embed-thumbnail" })
+        }
+
+        val compactArgs = com.example.core.media.AudioExportHelper.buildYtDlpAudioExtractionArgs(
+            format = com.example.core.media.AudioExportFormat.MP3,
+            quality = com.example.core.media.AudioExportQuality.COMPACT,
+            embedMetadataAndArt = false,
+            hasFfmpeg = true,
+        )
+        assertTrue(compactArgs.any { it.first == "--audio-quality" && it.second == "128K" })
+        assertFalse(compactArgs.any { it.first == "--embed-metadata" })
+    }
+
+    @Test
+    fun songResolverEngine_classifiesPlatformsExtractsTrackIdsAndParsesMeta() {
+        assertEquals(
+            com.example.core.media.SongUrlPlatform.YOUTUBE_MUSIC,
+            com.example.core.media.SongResolverEngine.classifySongUrl("https://music.youtube.com/watch?v=abc"),
+        )
+        assertEquals(
+            com.example.core.media.SongUrlPlatform.SPOTIFY,
+            com.example.core.media.SongResolverEngine.classifySongUrl("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC"),
+        )
+        assertEquals(
+            com.example.core.media.SongUrlPlatform.APPLE_MUSIC,
+            com.example.core.media.SongResolverEngine.classifySongUrl("https://music.apple.com/us/album/starboy/1440871397?i=1440871413"),
+        )
+        assertEquals(
+            com.example.core.media.SongUrlPlatform.SOUNDCLOUD,
+            com.example.core.media.SongResolverEngine.classifySongUrl("https://soundcloud.com/artist/track-name"),
+        )
+        assertEquals(
+            com.example.core.media.SongUrlPlatform.DEEZER,
+            com.example.core.media.SongResolverEngine.classifySongUrl("https://www.deezer.com/track/3135556"),
+        )
+
+        assertEquals(
+            "1440871413",
+            com.example.core.media.SongResolverEngine.extractAppleMusicTrackId("https://music.apple.com/us/album/starboy/1440871397?i=1440871413"),
+        )
+        assertEquals(
+            "3135556",
+            com.example.core.media.SongResolverEngine.extractDeezerTrackId("https://www.deezer.com/track/3135556"),
+        )
+
+        val html = """
+            <html><head>
+            <meta property="og:title" content="Starboy" />
+            <meta content="The Weeknd &amp; Daft Punk" name="music:musician" />
+            </head></html>
+        """.trimIndent()
+        assertEquals("Starboy", com.example.core.media.SongResolverEngine.parseMetaTagContent(html, "og:title"))
+        assertEquals("The Weeknd & Daft Punk", com.example.core.media.SongResolverEngine.parseMetaTagContent(html, "music:musician"))
+
+        val searchQuery = com.example.core.media.SongResolverEngine.buildSearchTargetQuery(
+            title = "Starboy (Official Audio)",
+            artist = "The Weeknd",
+        )
+        assertEquals("ytsearch1:The Weeknd Starboy official audio", searchQuery)
+    }
+
+    @Test
+    fun musicDetector_rejectsGenericLabelsAndWritesValidShazamHeaderSize() {
+        assertTrue(com.example.core.music.MusicHistoryVaultStore.isGenericCaptureLabel("Live Microphone Capture", "Custom Audio"))
+        assertTrue(com.example.core.music.MusicHistoryVaultStore.isGenericCaptureLabel("Custom Audio", ""))
+        assertFalse(com.example.core.music.MusicHistoryVaultStore.isGenericCaptureLabel("Blinding Lights", "The Weeknd"))
+
+        val sr = 16000
+        val pcm = FloatArray(sr * 4) { i ->
+            val t = i.toDouble() / sr
+            (0.45 * kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * t) +
+                0.30 * kotlin.math.sin(2.0 * kotlin.math.PI * 880.0 * t)).toFloat()
+        }
+        val sig = com.example.core.music.AudioAcousticDspEngine.encodeShazamSignature(pcm, sr)
+        assertTrue(sig != null)
+        val b64 = sig!!.first.removePrefix("data:audio/vnd.shazam.sig;base64,")
+        val rawBytes = java.util.Base64.getDecoder().decode(b64)
+        val bb = java.nio.ByteBuffer.wrap(rawBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0xCAFE2580.toInt(), bb.getInt(0))
+        val sizeMinusHeader = bb.getInt(8)
+        assertEquals(rawBytes.size - 48, sizeMinusHeader)
+        assertEquals(0x40000000, bb.getInt(48))
+        val tlvPayloadLen = bb.getInt(52)
+        assertEquals(sizeMinusHeader - 8, tlvPayloadLen)
+    }
+
+    @Test
+    fun audioExportHelper_infersAudioMimeTypesWithoutVideoWebmRejection() {
+        assertEquals("audio/webm", com.example.core.media.AudioExportHelper.inferAudioMimeType("webm"))
+        assertEquals("audio/webm", com.example.core.media.AudioExportHelper.inferAudioMimeType("weba"))
+        assertEquals("audio/mp4", com.example.core.media.AudioExportHelper.inferAudioMimeType("m4a"))
+        assertEquals("audio/mpeg", com.example.core.media.AudioExportHelper.inferAudioMimeType("mp3"))
+        assertEquals("audio/opus", com.example.core.media.AudioExportHelper.inferAudioMimeType("opus"))
+        assertEquals("audio/ogg", com.example.core.media.AudioExportHelper.inferAudioMimeType("ogg"))
+        assertEquals("audio/flac", com.example.core.media.AudioExportHelper.inferAudioMimeType("flac"))
+        assertEquals("audio/wav", com.example.core.media.AudioExportHelper.inferAudioMimeType("wav"))
+    }
+
+    @Test
+    fun imageStudioEngine_ratioDimensionsPreserveSmallSourceDimensionsUnderMatchSource() {
+        val smallPortrait = com.example.core.image.ImageStudioEngine.computeRatioOutputDimensions(
+            srcWidth = 600,
+            srcHeight = 800,
+            ratioW = 4f,
+            ratioH = 5f,
+            resolution = com.example.core.image.RatioOutputResolution.MATCH_SOURCE,
+        )
+        assertEquals(640 to 800, smallPortrait)
+
+        val fullHdLandscape = com.example.core.image.ImageStudioEngine.computeRatioOutputDimensions(
+            srcWidth = 1080,
+            srcHeight = 1920,
+            ratioW = 16f,
+            ratioH = 9f,
+            resolution = com.example.core.image.RatioOutputResolution.MATCH_SOURCE,
+        )
+        assertEquals(1920 to 1080, fullHdLandscape)
+
+        val uhdUpscaled = com.example.core.image.ImageStudioEngine.computeRatioOutputDimensions(
+            srcWidth = 600,
+            srcHeight = 800,
+            ratioW = 4f,
+            ratioH = 5f,
+            resolution = com.example.core.image.RatioOutputResolution.UHD_4K,
+        )
+        assertEquals(3072 to 3840, uhdUpscaled)
+    }
 }
-
-
-
-
-
-
-
-

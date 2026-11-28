@@ -17,6 +17,7 @@ import com.example.core.media.VideoFpsPreset
 import com.example.core.media.VideoProcessingEngine
 import com.example.core.media.VideoResolutionPreset
 import com.example.core.media.VideoTranscodeConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 enum class CompressMode(val label: String) {
     VIDEO("Video"),
@@ -78,6 +80,8 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Unable to read selected video.") }
             }
@@ -97,6 +101,8 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = null,
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Unable to read selected image.") }
             }
@@ -148,8 +154,8 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                     errorMessage = null,
                 )
             }
+            val outFile = File(context.cacheDir, "compressed_${UUID.randomUUID()}.mp4")
             try {
-                val outFile = File(context.cacheDir, "compressed_${System.currentTimeMillis()}.mp4")
                 VideoProcessingEngine.transcodeVideo(
                     context = context,
                     inputUri = uri,
@@ -160,6 +166,7 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                     },
                 )
                 val baseName = video.fileName.substringBeforeLast('.').ifBlank { "video" }
+                val compressedBytes = outFile.length()
                 val saved = withContext(Dispatchers.IO) {
                     MediaStoreSaver.saveFileToGallery(
                         context = context,
@@ -176,11 +183,16 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                         videoResult = VideoCompressResult(
                             outputFile = outFile,
                             originalBytes = video.sizeBytes,
-                            compressedBytes = outFile.length(),
+                            compressedBytes = compressedBytes,
                             savedMedia = saved,
                         ),
                     )
                 }
+            } catch (ce: CancellationException) {
+                if (activeJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isWorking = false, progress = 0f, progressLabel = "") }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -188,6 +200,8 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                         errorMessage = e.message ?: "Video compression failed.",
                     )
                 }
+            } finally {
+                outFile.delete()
             }
         }
     }
@@ -229,6 +243,11 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
                         imageSavedResult = saved,
                     )
                 }
+            } catch (ce: CancellationException) {
+                if (activeJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isWorking = false, progress = 0f, progressLabel = "") }
+                }
+                throw ce
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -247,6 +266,8 @@ class CompressViewModel(application: Application) : AndroidViewModel(application
             try {
                 val saved = saveCompressedImageInternal(image.fileName, result)
                 _uiState.update { it.copy(imageSavedResult = saved, errorMessage = null) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _uiState.update { it.copy(errorMessage = e.message ?: "Unable to save image.") }
             }

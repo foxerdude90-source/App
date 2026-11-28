@@ -16,6 +16,7 @@ import com.example.core.voice.VoiceGenerationParams
 import com.example.core.voice.VoicePresetCatalog
 import com.example.core.voice.VoiceProfile
 import com.example.core.voice.VoiceStudioDspEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +71,7 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     private val recordingActive = AtomicBoolean(false)
     private var recordingJob: Job? = null
     private var timerJob: Job? = null
+    private var generateJob: Job? = null
     private var playbackJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
 
@@ -185,6 +187,12 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                         lastCloneAnalysis = analysis,
                     )
                 }
+            } catch (ce: CancellationException) {
+                recordingActive.set(false)
+                _uiState.update {
+                    it.copy(isRecordingMic = false, isAnalyzingClone = false, micLevel = 0f)
+                }
+                throw ce
             } catch (t: Throwable) {
                 recordingActive.set(false)
                 _uiState.update {
@@ -243,6 +251,9 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                         lastCloneAnalysis = analysis,
                     )
                 }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isAnalyzingClone = false) }
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -267,7 +278,8 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         stopPlayback()
-        viewModelScope.launch {
+        generateJob?.cancel()
+        generateJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isGenerating = true,
@@ -304,6 +316,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 togglePlayback()
+            } catch (ce: CancellationException) {
+                if (generateJob === kotlin.coroutines.coroutineContext[Job]) {
+                    _uiState.update { it.copy(isGenerating = false, generationProgress = 0f) }
+                }
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
@@ -329,8 +346,12 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
             val mp = MediaPlayer().apply {
                 setDataSource(wavFile.absolutePath)
                 prepare()
-                setOnCompletionListener {
-                    stopPlayback()
+                setOnCompletionListener { player ->
+                    if (mediaPlayer === player) stopPlayback()
+                }
+                setOnErrorListener { player, _, _ ->
+                    if (mediaPlayer === player) stopPlayback()
+                    true
                 }
                 start()
             }
@@ -381,6 +402,8 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                     category = SaveCategory.AUDIO,
                 )
                 _uiState.update { it.copy(savedResult = saved, errorMessage = null) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (t: Throwable) {
                 _uiState.update { it.copy(errorMessage = t.message ?: "Failed to save WAV file.") }
             }
@@ -389,6 +412,9 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         recordingActive.set(false)
+        recordingJob?.cancel()
+        timerJob?.cancel()
+        generateJob?.cancel()
         stopPlayback()
         _uiState.value.generatedWavFile?.delete()
         super.onCleared()

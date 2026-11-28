@@ -459,5 +459,95 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("studio_tool_music_detector"))
         composeTestRule.onNodeWithTag("studio_tool_music_detector").assertIsDisplayed()
     }
-}
 
+    @Test
+    fun proLab_soundExtractorAndSongDownloaderRenderFormatsAndNavigateCleanly() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        // Open Sound Extractor
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_tool_sound_extractor"))
+        composeTestRule.onNodeWithTag("studio_tool_sound_extractor").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("sound_extractor_url_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sound_extractor_inspect_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sound_extractor_extract_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sound_extractor_lazy_column")
+            .performScrollToNode(hasTestTag("sound_extractor_format_flac"))
+        composeTestRule.onNodeWithTag("sound_extractor_format_flac").performClick()
+        composeTestRule.waitForIdle()
+
+        // Return to Pro Lab and open Song Downloader
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_tool_song_downloader"))
+        composeTestRule.onNodeWithTag("studio_tool_song_downloader").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("song_downloader_url_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("song_downloader_fetch_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("song_downloader_download_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("song_downloader_lazy_column")
+            .performScrollToNode(hasTestTag("song_downloader_format_mp3"))
+        composeTestRule.onNodeWithTag("song_downloader_format_mp3").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column").assertIsDisplayed()
+    }
+
+    @Test
+    fun imageStudioUiState_predictedRatioDimensionsRespectSmallImagesAndDefaultFallback() {
+        val smallState = com.example.ui.features.image.ImageStudioUiState(
+            sourceWidth = 600,
+            sourceHeight = 800,
+            ratioConfig = com.example.core.image.ImageRatioConfig(
+                preset = com.example.core.image.ImageRatioPreset.IG_PORTRAIT_4_5,
+                resolution = com.example.core.image.RatioOutputResolution.MATCH_SOURCE,
+            ),
+        )
+        assertEquals(640 to 800, smallState.predictedRatioDimensions)
+
+        val unloadedState = com.example.ui.features.image.ImageStudioUiState(
+            sourceWidth = 0,
+            sourceHeight = 0,
+            ratioConfig = com.example.core.image.ImageRatioConfig(
+                preset = com.example.core.image.ImageRatioPreset.SQUARE_1_1,
+                resolution = com.example.core.image.RatioOutputResolution.MATCH_SOURCE,
+            ),
+        )
+        assertEquals(1080 to 1080, unloadedState.predictedRatioDimensions)
+    }
+
+    @Test
+    fun audioViewModels_handleBlankValidationFormatSelectionAndUrlChanges() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+
+        val extractorVm = com.example.ui.features.audio.SoundExtractorViewModel(app)
+        extractorVm.inspectVideoAudio()
+        assertNotNull(extractorVm.uiState.value.errorMessage)
+        extractorVm.onUrlChanged("https://youtube.com/watch?v=test123")
+        assertEquals(null, extractorVm.uiState.value.errorMessage)
+        extractorVm.selectFormat(com.example.core.media.AudioExportFormat.FLAC)
+        assertEquals(com.example.core.media.AudioExportFormat.FLAC, extractorVm.uiState.value.selectedFormat)
+
+        val downloaderVm = com.example.ui.features.audio.SongDownloaderViewModel(app)
+        downloaderVm.fetchSongInfo()
+        assertNotNull(downloaderVm.uiState.value.errorMessage)
+        downloaderVm.onUrlChanged("https://open.spotify.com/track/test")
+        assertEquals(null, downloaderVm.uiState.value.errorMessage)
+        downloaderVm.selectFormat(com.example.core.media.AudioExportFormat.OPUS)
+        assertEquals(com.example.core.media.AudioExportFormat.OPUS, downloaderVm.uiState.value.selectedFormat)
+    }
+}

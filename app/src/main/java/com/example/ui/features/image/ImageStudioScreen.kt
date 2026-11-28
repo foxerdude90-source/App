@@ -306,7 +306,8 @@ private fun ImageRatioPanel(
                 )
             }
 
-            state.ratioPreview?.let { preview ->
+            val displayPreview = state.ratioPreview ?: state.sourceBitmap
+            if (displayPreview != null && !displayPreview.isRecycled) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -316,34 +317,65 @@ private fun ImageRatioPanel(
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
-                        bitmap = preview.asImageBitmap(),
+                        bitmap = displayPreview.asImageBitmap(),
                         contentDescription = "Image ratio live preview",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp),
                     )
-                }
-            } ?: Surface(
-                color = StudioSnow,
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, StudioBorder),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Icon(Icons.Outlined.Collections, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(28.dp))
-                    Column {
-                        Text("Convert Any Image to Any Ratio", style = MaterialTheme.typography.titleSmall, color = InkObsidian)
-                        Text(
-                            text = "Pick a photo to reframe into 1:1, 4:5, 9:16, 16:9, 21:9, or any custom W:H ratio with Blur, Solid, Gradient, or Crop framing.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = InkSlate,
+                    if (state.ratioPreview == null || state.isWorking) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = ClipperIndigo,
                         )
+                    }
+                }
+            } else if (state.isWorking && state.photoUri != null) {
+                Surface(
+                    color = StudioSnow,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StudioBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 160.dp)
+                            .padding(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp, color = ClipperIndigo)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text("Loading image preview...", style = MaterialTheme.typography.bodyMedium, color = InkObsidian)
+                    }
+                }
+            } else {
+                Surface(
+                    color = StudioSnow,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, StudioBorder),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(Icons.Outlined.Collections, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(28.dp))
+                        Column {
+                            Text("Convert Any Image to Any Ratio", style = MaterialTheme.typography.titleSmall, color = InkObsidian)
+                            Text(
+                                text = "Pick a photo to reframe into 1:1, 4:5, 9:16, 16:9, 21:9, or any custom W:H ratio with Blur, Solid, Gradient, or Crop framing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSlate,
+                            )
+                        }
                     }
                 }
             }
