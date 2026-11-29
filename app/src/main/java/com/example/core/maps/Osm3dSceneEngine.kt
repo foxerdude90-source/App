@@ -9,6 +9,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 data class OsmMicroPathway(
     val id: String,
@@ -42,6 +43,7 @@ data class OsmLocalSceneBundle(
     val pathwaysGeoJson: String,
     val roofsGeoJson: String,
     val treesGeoJson: String,
+    val shadowsGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
 )
 
 /**
@@ -181,6 +183,7 @@ object Osm3dSceneEngine {
             pathwaysGeoJson = buildMicroPathwaysGeoJson(cappedPaths),
             roofsGeoJson = build3dRoofsGeoJson(cappedRoofs),
             treesGeoJson = build3dTreesGeoJson(cappedTrees),
+            shadowsGeoJson = build3dShadowsGeoJson(cappedRoofs, cappedTrees),
         )
     }
 
@@ -392,6 +395,167 @@ object Osm3dSceneEngine {
         return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
     }
 
+    /**
+     * Computes the exact geodesic ground-plane cast shadow polygon for a 3D structure of height
+     * [heightMeters] illuminated by a directional sun at [sunAzimuthDeg] (clockwise from North,
+     * default 315° NW) and [sunElevationDeg] above the horizon (default 42°).
+     *
+     * Projects the footprint along the opposite shadow azimuth using L = height / tan(elevation)
+     * and computes the 2D monotone-chain convex hull of base ∪ projected roof vertices.
+     */
+    fun projectDirectionalShadowPolygon(
+        footprint: List<GeoPoint>,
+        heightMeters: Double,
+        sunAzimuthDeg: Double = DEFAULT_SUN_AZIMUTH_DEG,
+        sunElevationDeg: Double = DEFAULT_SUN_ELEVATION_DEG,
+    ): List<GeoPoint> {
+        if (footprint.size < 3 || heightMeters <= 0.2) return emptyList()
+        val elevRad = Math.toRadians(sunElevationDeg.coerceIn(12.0, 80.0))
+        val shadowLengthMeters = (heightMeters / tan(elevRad)).coerceIn(1.0, 42.0)
+        val shadowAzimuthRad = Math.toRadians((sunAzimuthDeg + 180.0) % 360.0)
+        // Azimuth clockwise from North: East = +sin(az), North = +cos(az)
+        val dxShadow = sin(shadowAzimuthRad) * shadowLengthMeters
+        val dyShadow = cos(shadowAzimuthRad) * shadowLengthMeters
+
+        val cxLat = footprint.map { it.lat }.average()
+        val cxLng = footprint.map { it.lng }.average()
+        val cosLat = cos(Math.toRadians(cxLat)).coerceAtLeast(0.05)
+
+        val localCombined = ArrayList<Pair<Double, Double>>(footprint.size * 2)
+        footprint.forEach { pt ->
+            val x = Math.toRadians(pt.lng - cxLng) * EARTH_RADIUS_M * cosLat
+            val y = Math.toRadians(pt.lat - cxLat) * EARTH_RADIUS_M
+            localCombined.add(x to y)
+            localCombined.add((x + dxShadow) to (y + dyShadow))
+        }
+
+        val hull = computeConvexHull2D(localCombined)
+        if (hull.size < 3) return emptyList()
+
+        return hull.map { (x, y) ->
+            GeoPoint(
+                lat = cxLat + Math.toDegrees(y / EARTH_RADIUS_M),
+                lng = cxLng + Math.toDegrees(x / (EARTH_RADIUS_M * cosLat)),
+            )
+        }
+    }
+
+    /**
+     * Generates a dedicated GeoJSON FeatureCollection of directional SE cast shadows on the
+     * ground for OSM pitched-roof buildings and OSM 3D trees.
+     */
+    fun build3dShadowsGeoJson(
+        roofs: List<OsmBuildingRoof>,
+        trees: List<OsmTreeNode>,
+        sunAzimuthDeg: Double = DEFAULT_SUN_AZIMUTH_DEG,
+        sunElevationDeg: Double = DEFAULT_SUN_ELEVATION_DEG,
+    ): String {
+        val features = JSONArray()
+        val elevRad = Math.toRadians(sunElevationDeg.coerceIn(12.0, 80.0))
+        val shadowAzRad = Math.toRadians((sunAzimuthDeg + 180.0) % 360.0)
+        val dirEast = sin(shadowAzRad)
+        val dirNorth = cos(shadowAzRad)
+
+        // 1. Directional cast shadows for OSM 3D roof buildings
+        roofs.forEach { roof ->
+            val totalH = roof.wallHeightMeters + roof.roofHeightMeters
+            val shadowPoly = projectDirectionalShadowPolygon(
+                footprint = roof.footprint,
+                heightMeters = totalH,
+                sunAzimuthDeg = sunAzimuthDeg,
+                sunElevationDeg = sunElevationDeg,
+            )
+            if (shadowPoly.size >= 3) {
+                val ring = JSONArray()
+                shadowPoly.forEach { pt -> ring.put(JSONArray().put(pt.lng).put(pt.lat)) }
+                ring.put(JSONArray().put(shadowPoly.first().lng).put(shadowPoly.first().lat))
+                features.put(
+                    JSONObject()
+                        .put("type", "Feature")
+                        .put("properties", JSONObject().put("kind", "building_shadow").put("height", totalH))
+                        .put(
+                            "geometry",
+                            JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)),
+                        ),
+                )
+            }
+        }
+
+        // 2. Elliptical directional canopy shadows for OSM 3D trees
+        trees.forEach { tree ->
+            val shadowLen = (tree.heightMeters / tan(elevRad)).coerceIn(1.5, 16.0)
+            val offsetMeters = shadowLen * 0.48
+            val cosLat = cos(Math.toRadians(tree.point.lat)).coerceAtLeast(0.05)
+            val shiftLat = tree.point.lat + Math.toDegrees((dirNorth * offsetMeters) / EARTH_RADIUS_M)
+            val shiftLng = tree.point.lng + Math.toDegrees((dirEast * offsetMeters) / (EARTH_RADIUS_M * cosLat))
+            val majorR = tree.crownRadiusMeters + shadowLen * 0.28
+            val minorR = tree.crownRadiusMeters * 0.92
+            // Perpendicular unit vector to shadow ray
+            val perpEast = -dirNorth
+            val perpNorth = dirEast
+
+            val sides = 10
+            val ring = JSONArray()
+            var firstLat = 0.0
+            var firstLng = 0.0
+            for (i in 0 until sides) {
+                val theta = (2.0 * PI * i) / sides.toDouble()
+                val along = majorR * cos(theta)
+                val across = minorR * sin(theta)
+                val dx = along * dirEast + across * perpEast
+                val dy = along * dirNorth + across * perpNorth
+                val lat = shiftLat + Math.toDegrees(dy / EARTH_RADIUS_M)
+                val lng = shiftLng + Math.toDegrees(dx / (EARTH_RADIUS_M * cosLat))
+                if (i == 0) {
+                    firstLat = lat
+                    firstLng = lng
+                }
+                ring.put(JSONArray().put(lng).put(lat))
+            }
+            ring.put(JSONArray().put(firstLng).put(firstLat))
+            features.put(
+                JSONObject()
+                    .put("type", "Feature")
+                    .put("properties", JSONObject().put("kind", "tree_shadow"))
+                    .put(
+                        "geometry",
+                        JSONObject().put("type", "Polygon").put("coordinates", JSONArray().put(ring)),
+                    ),
+            )
+        }
+
+        return JSONObject().put("type", "FeatureCollection").put("features", features).toString()
+    }
+
+    private fun computeConvexHull2D(points: List<Pair<Double, Double>>): List<Pair<Double, Double>> {
+        if (points.size <= 3) return points
+        val sorted = points.sortedWith(compareBy<Pair<Double, Double>> { it.first }.thenBy { it.second })
+        fun cross(o: Pair<Double, Double>, a: Pair<Double, Double>, b: Pair<Double, Double>): Double =
+            (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first)
+
+        val lower = ArrayList<Pair<Double, Double>>()
+        for (p in sorted) {
+            while (lower.size >= 2 && cross(lower[lower.size - 2], lower[lower.size - 1], p) <= 0.0) {
+                lower.removeAt(lower.lastIndex)
+            }
+            lower.add(p)
+        }
+        val upper = ArrayList<Pair<Double, Double>>()
+        for (i in sorted.lastIndex downTo 0) {
+            val p = sorted[i]
+            while (upper.size >= 2 && cross(upper[upper.size - 2], upper[upper.size - 1], p) <= 0.0) {
+                upper.removeAt(upper.lastIndex)
+            }
+            upper.add(p)
+        }
+        if (lower.isNotEmpty()) lower.removeAt(lower.lastIndex)
+        if (upper.isNotEmpty()) upper.removeAt(upper.lastIndex)
+        return lower + upper
+    }
+
+    private const val DEFAULT_SUN_AZIMUTH_DEG = 315.0
+    private const val DEFAULT_SUN_ELEVATION_DEG = 42.0
+
     private fun createCircularExtrusionFeature(
         center: GeoPoint,
         radiusMeters: Double,
@@ -483,5 +647,6 @@ object Osm3dSceneEngine {
         pathwaysGeoJson = EMPTY_FEATURE_COLLECTION,
         roofsGeoJson = EMPTY_FEATURE_COLLECTION,
         treesGeoJson = EMPTY_FEATURE_COLLECTION,
+        shadowsGeoJson = EMPTY_FEATURE_COLLECTION,
     )
 }

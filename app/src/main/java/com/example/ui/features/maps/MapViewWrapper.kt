@@ -42,6 +42,7 @@ import com.example.core.maps.MapCameraMode
 import com.example.core.maps.MapGestureArbitrator
 import com.example.core.maps.MapGesturePolicy
 import com.example.core.maps.MapStylePreset
+import com.example.core.maps.MapsGeoMath
 import com.example.core.maps.NavigationRoute
 import com.example.core.maps.NearbyPoi
 import com.example.core.maps.PlaceResult
@@ -56,6 +57,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
@@ -65,6 +67,7 @@ import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.light.Position
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
@@ -80,16 +83,25 @@ private const val SRC_TRANSIT_OVERLAY = "clipper-transit-rail-src"
 private const val SRC_OSM_MICRO_PATHS = "clipper-osm-micro-paths-src"
 private const val SRC_OSM_3D_ROOFS = "clipper-osm-3d-roofs-src"
 private const val SRC_OSM_3D_TREES = "clipper-osm-3d-trees-src"
+private const val SRC_OSM_3D_SHADOWS = "clipper-osm-3d-shadows-src"
 
+private const val LAYER_VEC_HIGHWAY_HIGHLIGHT = "clipper-vec-highway-specular"
 private const val LAYER_VEC_SERVICE_CASING = "clipper-vec-colony-service-casing"
 private const val LAYER_VEC_SERVICE_FILL = "clipper-vec-colony-service-fill"
 private const val LAYER_VEC_FOOTPATH_CASING = "clipper-vec-colony-footpath-casing"
 private const val LAYER_VEC_FOOTPATH_DASH = "clipper-vec-colony-footpath-dash"
+private const val LAYER_VEC_BUILDING_SHADOW_LOW = "clipper-vec-building-shadow-low"
+private const val LAYER_VEC_BUILDING_SHADOW_MID = "clipper-vec-building-shadow-mid"
+private const val LAYER_VEC_BUILDING_SHADOW_TALL = "clipper-vec-building-shadow-tall"
+private const val LAYER_VEC_BUILDING_AO_OUTLINE = "clipper-vec-building-ao-outline"
+private const val LAYER_VEC_BUILDING_3D_FALLBACK = "clipper-vec-building-3d-fallback"
+private const val LAYER_VEC_BUILDING_ROOF_REFLECTION = "clipper-vec-building-roof-reflection"
 private const val LAYER_VEC_WOOD_CANOPY_3D = "clipper-vec-wood-canopy-3d"
 private const val LAYER_OSM_MICRO_SERVICE_CASING = "clipper-osm-micro-service-casing"
 private const val LAYER_OSM_MICRO_SERVICE_FILL = "clipper-osm-micro-service-fill"
 private const val LAYER_OSM_MICRO_FOOTPATH = "clipper-osm-micro-footpath"
 private const val LAYER_OSM_MICRO_STEPS = "clipper-osm-micro-steps"
+private const val LAYER_OSM_3D_SHADOWS = "clipper-osm-3d-shadows"
 private const val LAYER_OSM_3D_ROOFS = "clipper-osm-3d-roofs"
 private const val LAYER_OSM_3D_TREES = "clipper-osm-3d-trees"
 
@@ -153,6 +165,7 @@ fun MapViewWrapper(
     val latestDoubleTapSaveEnabled by rememberUpdatedState(state.doubleTapToSaveEnabled)
     val latestNorthLocked by rememberUpdatedState(state.isNorthLocked)
     val latestCameraMode by rememberUpdatedState(state.cameraMode)
+    val latestState by rememberUpdatedState(state)
 
     val nativeInitialized = remember(context) {
         runCatching {
@@ -227,18 +240,24 @@ fun MapViewWrapper(
         latestRenderState(true, null)
         val builder = buildFreeStyleBuilder(state.stylePreset, state.terrain3dEnabled)
         map.setStyle(builder) { style ->
-            if (state.stylePreset == MapStylePreset.LIBERTY || state.stylePreset == MapStylePreset.BRIGHT) {
-                enhanceVectorRoadAndPathwayVisibility(style, isDarkStyle = state.stylePreset.isDark, scene3dEnabled = state.scene3dEnabled)
+            val current = latestState
+            if (current.stylePreset == MapStylePreset.LIBERTY || current.stylePreset == MapStylePreset.BRIGHT) {
+                enhanceVectorRoadAndPathwayVisibility(
+                    style = style,
+                    isDarkStyle = current.stylePreset.isDark,
+                    buildings3dEnabled = current.buildings3dEnabled,
+                    scene3dEnabled = current.scene3dEnabled,
+                )
             }
             ensureOverlaySourcesAndLayers(
                 style = style,
-                isDarkStyle = state.stylePreset.isDark,
-                buildings3dEnabled = state.buildings3dEnabled,
-                scene3dEnabled = state.scene3dEnabled,
-                transitOverlayEnabled = state.transitOverlayEnabled,
+                isDarkStyle = current.stylePreset.isDark,
+                buildings3dEnabled = current.buildings3dEnabled,
+                scene3dEnabled = current.scene3dEnabled,
+                transitOverlayEnabled = current.transitOverlayEnabled,
             )
             loadedStyle = style
-            syncAllOverlaysToStyle(style, state)
+            syncAllOverlaysToStyle(style, latestState)
         }
     }
 
@@ -248,18 +267,25 @@ fun MapViewWrapper(
         apply3dBuildingsVisibility(style, state.buildings3dEnabled)
     }
 
-    // Sync 3D Roofs, 3D Trees & Live Colony Micro-Pathways visibility without reloading the style
+    // Sync 3D Roofs, 3D Trees, Cast Shadows & Live Colony Micro-Pathways visibility without reloading the style
     LaunchedEffect(loadedStyle, state.scene3dEnabled) {
         val style = loadedStyle ?: return@LaunchedEffect
         applyScene3dVisibility(style, state.scene3dEnabled)
     }
 
-    // Sync live Overpass OSM Colony Micro-Pathways, Pitched 3D Roofs & 3D Trees GeoJSON
-    LaunchedEffect(loadedStyle, state.osmMicroPathwaysGeoJson, state.osm3dRoofsGeoJson, state.osm3dTreesGeoJson) {
+    // Sync live Overpass OSM Colony Micro-Pathways, Pitched 3D Roofs, 3D Trees & Cast Shadows GeoJSON
+    LaunchedEffect(
+        loadedStyle,
+        state.osmMicroPathwaysGeoJson,
+        state.osm3dRoofsGeoJson,
+        state.osm3dTreesGeoJson,
+        state.osm3dShadowsGeoJson,
+    ) {
         val style = loadedStyle ?: return@LaunchedEffect
         updateSourceGeoJson(style, SRC_OSM_MICRO_PATHS, state.osmMicroPathwaysGeoJson)
         updateSourceGeoJson(style, SRC_OSM_3D_ROOFS, state.osm3dRoofsGeoJson)
         updateSourceGeoJson(style, SRC_OSM_3D_TREES, state.osm3dTreesGeoJson)
+        updateSourceGeoJson(style, SRC_OSM_3D_SHADOWS, state.osm3dShadowsGeoJson)
     }
 
     // Sync Double-Tap-to-Save mode cleanly with MapLibre double-tap zoom gesture
@@ -323,13 +349,24 @@ fun MapViewWrapper(
             lastCameraEaseMs = now
             map.easeCamera(CameraUpdateFactory.newCameraPosition(cam), 500)
         } else if (state.cameraMode == MapCameraMode.FOLLOW) {
-            // Preserve the user's exact zoom, tilt, and bearing — only smoothly recenter target!
+            // Preserve the user's exact zoom, tilt, and bearing — only smoothly recenter when meaningfully displaced!
             val currentPos = map.cameraPosition
-            val cam = CameraPosition.Builder(currentPos)
-                .target(LatLng(loc.point.lat, loc.point.lng))
-                .build()
-            lastCameraEaseMs = now
-            map.easeCamera(CameraUpdateFactory.newCameraPosition(cam), 450)
+            val currentTarget = currentPos.target
+            val displacementM = if (currentTarget != null) {
+                MapsGeoMath.haversineMeters(
+                    GeoPoint(currentTarget.latitude, currentTarget.longitude),
+                    loc.point,
+                )
+            } else {
+                Double.MAX_VALUE
+            }
+            if (displacementM > 1.8) {
+                val cam = CameraPosition.Builder(currentPos)
+                    .target(LatLng(loc.point.lat, loc.point.lng))
+                    .build()
+                lastCameraEaseMs = now
+                map.easeCamera(CameraUpdateFactory.newCameraPosition(cam), 450)
+            }
         }
     }
 
@@ -858,62 +895,184 @@ private fun buildTopoReliefStyleJson(withHillshade: Boolean): String {
 }
 
 /**
- * Enhances OpenFreeMap / OpenMapTiles vector styles so narrow residential colony lanes, service roads
- * (including untagged highway=service without service=alley/driveway), living_streets, footways,
- * pedestrian passages, and tracks render clearly starting at medium zoom (z12+) instead of staying hidden.
- * Also adds a lightweight 3D wood/park canopy extrusion from OpenMapTiles landcover tiles.
+ * High-contrast architectural 3D city renderer for OpenFreeMap / OpenMapTiles vector styles:
+ * - Configures MapLibre 3D directional sunlight from NW (315°, polar 46°) casting sharp SE facade contrast.
+ * - Restyles terrain, water, parks, vivid golden-amber expressways (`101`-style overpasses with sunlit
+ *   specular highlights & burnt-umber casings), and crisp dark-cased residential/colony street grids.
+ * - Injects height-proportional SE directional ground cast shadows, ground-contact ambient-occlusion
+ *   outlines, height-graded metallic steel-silver 3D buildings, and NW specular rooftop reflections.
  */
 private fun enhanceVectorRoadAndPathwayVisibility(
     style: Style,
     isDarkStyle: Boolean,
+    buildings3dEnabled: Boolean,
     scene3dEnabled: Boolean,
 ) {
-    // 1. Lower minZoom & boost contrast on any existing OpenFreeMap road/path layers
+    // 0. Crisp NW directional 3D sunlight so NW facades gleam silver-white & SE walls drop into deep slate shadow
+    runCatching {
+        style.light?.apply {
+            anchor = Property.ANCHOR_MAP
+            position = Position(1.38f, 315f, 46f)
+            setColor(if (isDarkStyle) "#BAE6FD" else "#FFFFFF")
+            intensity = if (isDarkStyle) 0.56f else 0.78f
+        }
+    }
+
+    // 1. Harsh high-contrast architectural color grading across base vector layers
     style.layers.forEach { layer ->
-        if (layer !is LineLayer) return@forEach
         val id = layer.id.lowercase()
-        when {
-            id.contains("path") || id.contains("foot") || id.contains("pedestrian") || id.contains("step") -> {
-                layer.minZoom = 12.0f
+        when (layer) {
+            is BackgroundLayer -> {
                 layer.setProperties(
-                    PropertyFactory.visibility(Property.VISIBLE),
-                    PropertyFactory.lineColor("#475569"),
-                    PropertyFactory.lineOpacity(0.95f),
+                    PropertyFactory.backgroundColor(if (isDarkStyle) "#0B1220" else "#CFD9E6"),
                 )
             }
-            id.contains("service") || id.contains("track") || id.contains("alley") || id.contains("living") -> {
-                layer.minZoom = 12.0f
-                if (id.contains("casing")) {
-                    layer.setProperties(
-                        PropertyFactory.visibility(Property.VISIBLE),
-                        PropertyFactory.lineColor("#94A3B8"),
-                        PropertyFactory.lineOpacity(0.95f),
-                    )
-                } else {
-                    layer.setProperties(
-                        PropertyFactory.visibility(Property.VISIBLE),
-                        PropertyFactory.lineColor(if (isDarkStyle) "#334155" else "#F8FAFC"),
-                        PropertyFactory.lineOpacity(1.0f),
-                    )
+            is FillLayer -> {
+                when {
+                    id.contains("water") -> {
+                        layer.setProperties(
+                            PropertyFactory.fillColor(if (isDarkStyle) "#0B2545" else "#79B0DC"),
+                            PropertyFactory.fillOutlineColor(if (isDarkStyle) "#1E3A5F" else "#4C83B3"),
+                        )
+                    }
+                    id.contains("park") || id.contains("grass") || id.contains("wood") || id.contains("forest") || id.contains("garden") -> {
+                        layer.setProperties(
+                            PropertyFactory.fillColor(if (isDarkStyle) "#102C24" else "#A6D4B8"),
+                        )
+                    }
+                    id.contains("building") -> {
+                        layer.setProperties(
+                            PropertyFactory.fillColor(if (isDarkStyle) "#1E293B" else "#96A8BE"),
+                            PropertyFactory.fillOutlineColor(if (isDarkStyle) "#0F172A" else "#263549"),
+                        )
+                    }
+                    id.contains("residential") || id.contains("landuse") || id.contains("commercial") || id.contains("industrial") || id.contains("built") -> {
+                        layer.setProperties(
+                            PropertyFactory.fillColor(if (isDarkStyle) "#111C2E" else "#C6D2E0"),
+                        )
+                    }
                 }
             }
-            (id.contains("minor") || id.contains("residential") || id.contains("street")) && id.contains("casing") -> {
-                layer.minZoom = 11.5f
-                layer.setProperties(
-                    PropertyFactory.visibility(Property.VISIBLE),
-                    PropertyFactory.lineColor("#94A3B8"),
-                    PropertyFactory.lineOpacity(0.95f),
-                )
+            is LineLayer -> {
+                when {
+                    // Motorways, Freeways & Expressways -> Bold golden-orange with harsh dark casing
+                    id.contains("motorway") || id.contains("trunk") || id.contains("expressway") -> {
+                        if (id.contains("casing")) {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#431407" else "#7C2D12"),
+                                PropertyFactory.lineOpacity(0.98f),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(
+                                    if (id.contains("link") || id.contains("ramp")) "#FB923C" else "#F59E0B",
+                                ),
+                                PropertyFactory.lineOpacity(1.0f),
+                            )
+                        }
+                    }
+                    // Primary Arterials -> Crisp sunlit gold-amber with dark amber casing
+                    id.contains("primary") -> {
+                        if (id.contains("casing")) {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#451A03" else "#92400E"),
+                                PropertyFactory.lineOpacity(0.96f),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor("#FBBF24"),
+                                PropertyFactory.lineOpacity(1.0f),
+                            )
+                        }
+                    }
+                    // Secondary & Tertiary Roads -> High-contrast dark slate casing + bright silver-white deck
+                    id.contains("secondary") || id.contains("tertiary") -> {
+                        if (id.contains("casing")) {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#0F172A" else "#334155"),
+                                PropertyFactory.lineOpacity(0.96f),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#2A394F" else "#F8FAFC"),
+                                PropertyFactory.lineOpacity(1.0f),
+                            )
+                        }
+                    }
+                    id.contains("path") || id.contains("foot") || id.contains("pedestrian") || id.contains("step") -> {
+                        layer.minZoom = 12.0f
+                        layer.setProperties(
+                            PropertyFactory.visibility(Property.VISIBLE),
+                            PropertyFactory.lineColor(if (isDarkStyle) "#94A3B8" else "#334155"),
+                            PropertyFactory.lineOpacity(0.95f),
+                        )
+                    }
+                    id.contains("service") || id.contains("track") || id.contains("alley") || id.contains("living") -> {
+                        layer.minZoom = 12.0f
+                        if (id.contains("casing")) {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#334155" else "#475569"),
+                                PropertyFactory.lineOpacity(0.96f),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#243247" else "#F1F5F9"),
+                                PropertyFactory.lineOpacity(1.0f),
+                            )
+                        }
+                    }
+                    (id.contains("minor") || id.contains("residential") || id.contains("street")) -> {
+                        layer.minZoom = 11.5f
+                        if (id.contains("casing")) {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#1E293B" else "#475569"),
+                                PropertyFactory.lineOpacity(0.96f),
+                            )
+                        } else {
+                            layer.setProperties(
+                                PropertyFactory.visibility(Property.VISIBLE),
+                                PropertyFactory.lineColor(if (isDarkStyle) "#243247" else "#F1F5F9"),
+                                PropertyFactory.lineOpacity(1.0f),
+                            )
+                        }
+                    }
+                }
+            }
+            is SymbolLayer -> {
+                if (id.contains("road") || id.contains("street") || id.contains("label") || id.contains("place") || id.contains("highway")) {
+                    layer.setProperties(
+                        PropertyFactory.textColor(if (isDarkStyle) "#F1F5F9" else "#0F172A"),
+                        PropertyFactory.textHaloColor(if (isDarkStyle) "#090F1D" else "#F8FAFC"),
+                        PropertyFactory.textHaloWidth(2.0f),
+                    )
+                }
             }
         }
     }
 
-    // 2. Inject dedicated unfiltered OpenMapTiles `transportation` layers for ALL service/minor/track/path
-    // geometries so colony lanes without service=alley/driveway subtypes are NEVER omitted!
+    // 2. Inject dedicated unfiltered OpenMapTiles layers for colony streets, highway highlights,
+    //    height-proportional 3D cast shadows, specular rooftop reflections & 3D wood canopy!
     val vecSourceId = style.sources.firstOrNull { it.id == "openmaptiles" || it is VectorSource }?.id ?: return
-    val belowBuildingsAnchor = style.layers.firstOrNull {
-        it is FillExtrusionLayer || it.id.contains("building", ignoreCase = true) || it is SymbolLayer
-    }?.id
+    val existingBuilding3dLayer = style.layers.firstOrNull {
+        it is FillExtrusionLayer && it.id !in setOf(
+            LAYER_OSM_3D_ROOFS,
+            LAYER_OSM_3D_TREES,
+            LAYER_VEC_WOOD_CANOPY_3D,
+            LAYER_VEC_BUILDING_ROOF_REFLECTION,
+        )
+    } as? FillExtrusionLayer
+
+    val belowBuildingsAnchor = existingBuilding3dLayer?.id
+        ?: style.layers.firstOrNull { it.id.contains("building", ignoreCase = true) || it is SymbolLayer }?.id
 
     val serviceMinorFilter = Expression.any(
         Expression.eq(Expression.get("class"), Expression.literal("service")),
@@ -921,6 +1080,10 @@ private fun enhanceVectorRoadAndPathwayVisibility(
         Expression.eq(Expression.get("class"), Expression.literal("track")),
     )
     val pathFilter = Expression.eq(Expression.get("class"), Expression.literal("path"))
+    val motorwayHighlightFilter = Expression.any(
+        Expression.eq(Expression.get("class"), Expression.literal("motorway")),
+        Expression.eq(Expression.get("class"), Expression.literal("trunk")),
+    )
 
     if (style.getLayer(LAYER_VEC_SERVICE_CASING) == null) {
         val layer = LineLayer(LAYER_VEC_SERVICE_CASING, vecSourceId).apply {
@@ -928,18 +1091,18 @@ private fun enhanceVectorRoadAndPathwayVisibility(
             minZoom = 12.0f
             setFilter(serviceMinorFilter)
             setProperties(
-                PropertyFactory.lineColor(if (isDarkStyle) "#475569" else "#94A3B8"),
+                PropertyFactory.lineColor(if (isDarkStyle) "#334155" else "#475569"),
                 PropertyFactory.lineWidth(
                     Expression.interpolate(
                         Expression.linear(),
                         Expression.zoom(),
-                        Expression.stop(12, 1.8f),
-                        Expression.stop(14, 3.8f),
-                        Expression.stop(16, 7.2f),
-                        Expression.stop(18, 12.5f),
+                        Expression.stop(12, 2.0f),
+                        Expression.stop(14, 4.2f),
+                        Expression.stop(16, 7.6f),
+                        Expression.stop(18, 13.0f),
                     ),
                 ),
-                PropertyFactory.lineOpacity(0.92f),
+                PropertyFactory.lineOpacity(0.95f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             )
@@ -953,7 +1116,7 @@ private fun enhanceVectorRoadAndPathwayVisibility(
             minZoom = 12.0f
             setFilter(serviceMinorFilter)
             setProperties(
-                PropertyFactory.lineColor(if (isDarkStyle) "#1E293B" else "#FFFFFF"),
+                PropertyFactory.lineColor(if (isDarkStyle) "#1E293B" else "#F8FAFC"),
                 PropertyFactory.lineWidth(
                     Expression.interpolate(
                         Expression.linear(),
@@ -965,6 +1128,32 @@ private fun enhanceVectorRoadAndPathwayVisibility(
                     ),
                 ),
                 PropertyFactory.lineOpacity(0.98f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+            )
+        }
+        addLayerSafelyBelow(style, layer, belowBuildingsAnchor)
+    }
+
+    // Specular sunlit sheen along major golden-orange motorways & expressways
+    if (style.getLayer(LAYER_VEC_HIGHWAY_HIGHLIGHT) == null) {
+        val layer = LineLayer(LAYER_VEC_HIGHWAY_HIGHLIGHT, vecSourceId).apply {
+            sourceLayer = "transportation"
+            minZoom = 10.0f
+            setFilter(motorwayHighlightFilter)
+            setProperties(
+                PropertyFactory.lineColor("#FDE68A"),
+                PropertyFactory.lineWidth(
+                    Expression.interpolate(
+                        Expression.linear(),
+                        Expression.zoom(),
+                        Expression.stop(10, 0.7f),
+                        Expression.stop(13, 1.4f),
+                        Expression.stop(16, 2.4f),
+                        Expression.stop(18, 3.6f),
+                    ),
+                ),
+                PropertyFactory.lineOpacity(0.72f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
             )
@@ -1002,7 +1191,7 @@ private fun enhanceVectorRoadAndPathwayVisibility(
             minZoom = 12.5f
             setFilter(pathFilter)
             setProperties(
-                PropertyFactory.lineColor(if (isDarkStyle) "#94A3B8" else "#475569"),
+                PropertyFactory.lineColor(if (isDarkStyle) "#94A3B8" else "#334155"),
                 PropertyFactory.lineWidth(
                     Expression.interpolate(
                         Expression.linear(),
@@ -1020,9 +1209,169 @@ private fun enhanceVectorRoadAndPathwayVisibility(
         addLayerSafelyBelow(style, layer, belowBuildingsAnchor)
     }
 
-    // 3. Instant 3D Park/Wood Canopy Extrusion directly from OpenMapTiles landcover tiles
+    // 3. Height-Proportional Directional SE Cast Shadows + Ambient Occlusion Base Outline
+    val bldVis = if (buildings3dEnabled) Property.VISIBLE else Property.NONE
+    val renderHeightExpr = Expression.coalesce(Expression.get("render_height"), Expression.literal(9))
+    val renderMinHeightExpr = Expression.coalesce(Expression.get("render_min_height"), Expression.literal(0))
+    val symbolAnchor = style.layers.firstOrNull { it is SymbolLayer }?.id
+
+    // Ensure a 3D building extrusion layer exists (BRIGHT style lacks one by default)
+    val building3dId = existingBuilding3dLayer?.id ?: run {
+        if (style.getLayer(LAYER_VEC_BUILDING_3D_FALLBACK) == null) {
+            val fallback3d = FillExtrusionLayer(LAYER_VEC_BUILDING_3D_FALLBACK, vecSourceId).apply {
+                sourceLayer = "building"
+                minZoom = 13.5f
+                setProperties(
+                    PropertyFactory.fillExtrusionBase(renderMinHeightExpr),
+                    PropertyFactory.fillExtrusionHeight(renderHeightExpr),
+                    PropertyFactory.visibility(bldVis),
+                )
+            }
+            addLayerSafelyBelow(style, fallback3d, symbolAnchor)
+        }
+        LAYER_VEC_BUILDING_3D_FALLBACK
+    }
+
+    // Style the active 3D building extrusion layer with cool architectural metallic steel-silver contrast
+    (style.getLayer(building3dId) as? FillExtrusionLayer)?.setProperties(
+        PropertyFactory.fillExtrusionVerticalGradient(true),
+        PropertyFactory.fillExtrusionOpacity(0.96f),
+        PropertyFactory.fillExtrusionColor(
+            if (isDarkStyle) {
+                Expression.interpolate(
+                    Expression.linear(),
+                    renderHeightExpr,
+                    Expression.stop(0, "#1E293B"),
+                    Expression.stop(25, "#334155"),
+                    Expression.stop(65, "#475569"),
+                )
+            } else {
+                Expression.interpolate(
+                    Expression.linear(),
+                    renderHeightExpr,
+                    Expression.stop(0, "#7E93AB"),
+                    Expression.stop(14, "#97ABC2"),
+                    Expression.stop(30, "#B4C5D9"),
+                    Expression.stop(58, "#CFDCEB"),
+                    Expression.stop(110, "#E6EFF9"),
+                )
+            },
+        ),
+        PropertyFactory.visibility(bldVis),
+    )
+
+    // Inject 3 height-stepped SE cast-shadow tiers directly beneath the 3D buildings (compass-locked to MAP!)
+    if (style.getLayer(LAYER_VEC_BUILDING_SHADOW_LOW) == null) {
+        val shadowLow = FillLayer(LAYER_VEC_BUILDING_SHADOW_LOW, vecSourceId).apply {
+            sourceLayer = "building"
+            minZoom = 13.5f
+            setFilter(Expression.lt(renderHeightExpr, Expression.literal(18)))
+            setProperties(
+                PropertyFactory.fillColor(if (isDarkStyle) "#020617" else "#0F1B2D"),
+                PropertyFactory.fillOpacity(if (isDarkStyle) 0.42f else 0.28f),
+                PropertyFactory.fillTranslate(arrayOf(5.5f, 7.0f)),
+                PropertyFactory.fillTranslateAnchor(Property.FILL_TRANSLATE_ANCHOR_MAP),
+                PropertyFactory.visibility(bldVis),
+            )
+        }
+        addLayerSafelyBelow(style, shadowLow, building3dId)
+    }
+
+    if (style.getLayer(LAYER_VEC_BUILDING_SHADOW_MID) == null) {
+        val shadowMid = FillLayer(LAYER_VEC_BUILDING_SHADOW_MID, vecSourceId).apply {
+            sourceLayer = "building"
+            minZoom = 13.5f
+            setFilter(
+                Expression.all(
+                    Expression.gte(renderHeightExpr, Expression.literal(18)),
+                    Expression.lt(renderHeightExpr, Expression.literal(42)),
+                ),
+            )
+            setProperties(
+                PropertyFactory.fillColor(if (isDarkStyle) "#020617" else "#0B1526"),
+                PropertyFactory.fillOpacity(if (isDarkStyle) 0.48f else 0.35f),
+                PropertyFactory.fillTranslate(arrayOf(12.0f, 15.0f)),
+                PropertyFactory.fillTranslateAnchor(Property.FILL_TRANSLATE_ANCHOR_MAP),
+                PropertyFactory.visibility(bldVis),
+            )
+        }
+        addLayerSafelyBelow(style, shadowMid, building3dId)
+    }
+
+    if (style.getLayer(LAYER_VEC_BUILDING_SHADOW_TALL) == null) {
+        val shadowTall = FillLayer(LAYER_VEC_BUILDING_SHADOW_TALL, vecSourceId).apply {
+            sourceLayer = "building"
+            minZoom = 13.5f
+            setFilter(Expression.gte(renderHeightExpr, Expression.literal(42)))
+            setProperties(
+                PropertyFactory.fillColor(if (isDarkStyle) "#020617" else "#07101E"),
+                PropertyFactory.fillOpacity(if (isDarkStyle) 0.54f else 0.40f),
+                PropertyFactory.fillTranslate(arrayOf(21.0f, 26.0f)),
+                PropertyFactory.fillTranslateAnchor(Property.FILL_TRANSLATE_ANCHOR_MAP),
+                PropertyFactory.visibility(bldVis),
+            )
+        }
+        addLayerSafelyBelow(style, shadowTall, building3dId)
+    }
+
+    // Crisp ground-contact ambient-occlusion outline anchoring every building cleanly to the pavement
+    if (style.getLayer(LAYER_VEC_BUILDING_AO_OUTLINE) == null) {
+        val aoOutline = LineLayer(LAYER_VEC_BUILDING_AO_OUTLINE, vecSourceId).apply {
+            sourceLayer = "building"
+            minZoom = 14.0f
+            setProperties(
+                PropertyFactory.lineColor(if (isDarkStyle) "#020617" else "#1E293B"),
+                PropertyFactory.lineWidth(1.15f),
+                PropertyFactory.lineOpacity(0.58f),
+                PropertyFactory.visibility(bldVis),
+            )
+        }
+        addLayerSafelyBelow(style, aoOutline, building3dId)
+    }
+
+    // 4. Specular Rooftop Sky-Reflection Layer (crisp NW-lit glass/metallic cornice sheen on 3D roofs!)
+    if (style.getLayer(LAYER_VEC_BUILDING_ROOF_REFLECTION) == null) {
+        val roofReflection = FillExtrusionLayer(LAYER_VEC_BUILDING_ROOF_REFLECTION, vecSourceId).apply {
+            sourceLayer = "building"
+            minZoom = 14.2f
+            setFilter(Expression.gte(renderHeightExpr, Expression.literal(6)))
+            setProperties(
+                PropertyFactory.fillExtrusionBase(renderHeightExpr),
+                PropertyFactory.fillExtrusionHeight(Expression.sum(renderHeightExpr, Expression.literal(0.65))),
+                PropertyFactory.fillExtrusionTranslate(arrayOf(-1.2f, -1.5f)),
+                PropertyFactory.fillExtrusionTranslateAnchor(Property.FILL_EXTRUSION_TRANSLATE_ANCHOR_MAP),
+                PropertyFactory.fillExtrusionColor(
+                    if (isDarkStyle) {
+                        Expression.interpolate(
+                            Expression.linear(),
+                            renderHeightExpr,
+                            Expression.stop(6, "#475569"),
+                            Expression.stop(35, "#38BDF8"),
+                        )
+                    } else {
+                        Expression.interpolate(
+                            Expression.linear(),
+                            renderHeightExpr,
+                            Expression.stop(6, "#E4EEF9"),
+                            Expression.stop(26, "#F1F7FF"),
+                            Expression.stop(58, "#CCF0FF"),
+                        )
+                    },
+                ),
+                PropertyFactory.fillExtrusionOpacity(if (isDarkStyle) 0.42f else 0.58f),
+                PropertyFactory.fillExtrusionVerticalGradient(false),
+                PropertyFactory.visibility(bldVis),
+            )
+        }
+        if (style.getLayer(building3dId) != null) {
+            style.addLayerAbove(roofReflection, building3dId)
+        } else {
+            addLayerSafelyBelow(style, roofReflection, symbolAnchor)
+        }
+    }
+
+    // 5. Instant 3D Park/Wood Canopy Extrusion directly from OpenMapTiles landcover tiles
     if (style.getLayer(LAYER_VEC_WOOD_CANOPY_3D) == null) {
-        val woodAnchor = style.layers.firstOrNull { it is SymbolLayer }?.id
         val woodLayer = FillExtrusionLayer(LAYER_VEC_WOOD_CANOPY_3D, vecSourceId).apply {
             sourceLayer = "landcover"
             minZoom = 13.5f
@@ -1031,12 +1380,12 @@ private fun enhanceVectorRoadAndPathwayVisibility(
                 PropertyFactory.fillExtrusionColor("#15803D"),
                 PropertyFactory.fillExtrusionHeight(5.2f),
                 PropertyFactory.fillExtrusionBase(0.0f),
-                PropertyFactory.fillExtrusionOpacity(0.42f),
+                PropertyFactory.fillExtrusionOpacity(0.45f),
                 PropertyFactory.fillExtrusionVerticalGradient(true),
                 PropertyFactory.visibility(if (scene3dEnabled) Property.VISIBLE else Property.NONE),
             )
         }
-        addLayerSafelyBelow(style, woodLayer, woodAnchor)
+        addLayerSafelyBelow(style, woodLayer, symbolAnchor)
     }
 }
 
@@ -1093,6 +1442,7 @@ private fun ensureOverlaySourcesAndLayers(
     val emptyFc = """{"type":"FeatureCollection","features":[]}"""
     listOf(
         SRC_OSM_MICRO_PATHS,
+        SRC_OSM_3D_SHADOWS,
         SRC_OSM_3D_ROOFS,
         SRC_OSM_3D_TREES,
         SRC_ROUTES,
@@ -1206,6 +1556,19 @@ private fun ensureOverlaySourcesAndLayers(
         addLayerSafelyBelow(style, layer, belowBuildingsAnchor)
     }
 
+    // Live OSM Geodesic Cast Shadows on the ground for 3D pitched roofs & 3D trees
+    if (style.getLayer(LAYER_OSM_3D_SHADOWS) == null) {
+        val shadowLayer = FillLayer(LAYER_OSM_3D_SHADOWS, SRC_OSM_3D_SHADOWS).apply {
+            minZoom = 14.5f
+            setProperties(
+                PropertyFactory.visibility(sceneVis),
+                PropertyFactory.fillColor(if (isDarkStyle) "#020617" else "#0C1729"),
+                PropertyFactory.fillOpacity(if (isDarkStyle) 0.42f else 0.30f),
+            )
+        }
+        addLayerSafelyBelow(style, shadowLayer, belowBuildingsAnchor)
+    }
+
     // Live OSM 3D Pitched / Gabled / Hipped / Pyramidal / Dome Roofs (`roof:shape`)
     if (style.getLayer(LAYER_OSM_3D_ROOFS) == null) {
         val roofLayer = FillExtrusionLayer(LAYER_OSM_3D_ROOFS, SRC_OSM_3D_ROOFS).apply {
@@ -1243,23 +1606,25 @@ private fun ensureOverlaySourcesAndLayers(
             LineLayer(LAYER_ROUTE_ALT, SRC_ROUTES)
                 .withFilter(Expression.eq(Expression.get("active"), Expression.literal(false)))
                 .withProperties(
-                    PropertyFactory.lineColor("#94A3B8"),
+                    PropertyFactory.lineColor("#64748B"),
                     PropertyFactory.lineWidth(5.5f),
-                    PropertyFactory.lineOpacity(0.8f),
+                    PropertyFactory.lineOpacity(0.75f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
                 ),
         )
     }
 
+    // Electric-Cyan 3D Street Reflection Bloom + Luminous Neon Edge + Radiant Core
     if (style.getLayer(LAYER_ROUTE_GLOW) == null) {
         style.addLayer(
             LineLayer(LAYER_ROUTE_GLOW, SRC_ROUTES)
                 .withFilter(Expression.eq(Expression.get("active"), Expression.literal(true)))
                 .withProperties(
-                    PropertyFactory.lineColor("#22D3EE"),
-                    PropertyFactory.lineWidth(15f),
-                    PropertyFactory.lineOpacity(0.28f),
+                    PropertyFactory.lineColor("#06B6D4"),
+                    PropertyFactory.lineWidth(22f),
+                    PropertyFactory.lineBlur(7.0f),
+                    PropertyFactory.lineOpacity(0.32f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
                 ),
@@ -1271,9 +1636,10 @@ private fun ensureOverlaySourcesAndLayers(
             LineLayer(LAYER_ROUTE_CASING, SRC_ROUTES)
                 .withFilter(Expression.eq(Expression.get("active"), Expression.literal(true)))
                 .withProperties(
-                    PropertyFactory.lineColor("#FFFFFF"),
-                    PropertyFactory.lineWidth(9.5f),
-                    PropertyFactory.lineOpacity(0.95f),
+                    PropertyFactory.lineColor("#22D3EE"),
+                    PropertyFactory.lineWidth(10.5f),
+                    PropertyFactory.lineBlur(1.2f),
+                    PropertyFactory.lineOpacity(0.84f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
                 ),
@@ -1285,8 +1651,9 @@ private fun ensureOverlaySourcesAndLayers(
             LineLayer(LAYER_ROUTE_CORE, SRC_ROUTES)
                 .withFilter(Expression.eq(Expression.get("active"), Expression.literal(true)))
                 .withProperties(
-                    PropertyFactory.lineColor("#2563EB"),
-                    PropertyFactory.lineWidth(6.2f),
+                    PropertyFactory.lineColor("#E0FAFF"),
+                    PropertyFactory.lineWidth(4.8f),
+                    PropertyFactory.lineOpacity(0.98f),
                     PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                     PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
                 ),
@@ -1390,21 +1757,21 @@ private fun ensureOverlaySourcesAndLayers(
     if (style.getLayer(LAYER_VEHICLE_HALO) == null) {
         style.addLayer(
             CircleLayer(LAYER_VEHICLE_HALO, SRC_VEHICLE).withProperties(
-                PropertyFactory.circleRadius(26f),
-                PropertyFactory.circleColor("#3B82F6"),
-                PropertyFactory.circleOpacity(0.18f),
-                PropertyFactory.circleStrokeWidth(1.4f),
-                PropertyFactory.circleStrokeColor("#60A5FA"),
+                PropertyFactory.circleRadius(28f),
+                PropertyFactory.circleColor("#06B6D4"),
+                PropertyFactory.circleOpacity(0.16f),
+                PropertyFactory.circleStrokeWidth(1.5f),
+                PropertyFactory.circleStrokeColor("#38BDF8"),
             ),
         )
     }
 
-    // Live User Blue Location Dot + Attached Forward Direction Arrow (rotates smoothly with phone compass!)
+    // Live User 3D Chrome Navigation Arrow (rotates smoothly with stabilized phone compass / GPS course!)
     if (style.getLayer(LAYER_VEHICLE_ICON) == null) {
         style.addLayer(
             SymbolLayer(LAYER_VEHICLE_ICON, SRC_VEHICLE).withProperties(
                 PropertyFactory.iconImage(Expression.get("icon")),
-                PropertyFactory.iconSize(0.92f),
+                PropertyFactory.iconSize(0.95f),
                 PropertyFactory.iconRotate(Expression.get("bearing")),
                 PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
                 PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
@@ -1419,9 +1786,17 @@ private fun ensureOverlaySourcesAndLayers(
 private fun apply3dBuildingsVisibility(style: Style, enabled: Boolean) {
     val vis = if (enabled) Property.VISIBLE else Property.NONE
     val nonBuildingExtrusions = setOf(LAYER_OSM_3D_ROOFS, LAYER_OSM_3D_TREES, LAYER_VEC_WOOD_CANOPY_3D)
+    val buildingCompanionLayers = setOf(
+        LAYER_VEC_BUILDING_SHADOW_LOW,
+        LAYER_VEC_BUILDING_SHADOW_MID,
+        LAYER_VEC_BUILDING_SHADOW_TALL,
+        LAYER_VEC_BUILDING_AO_OUTLINE,
+        LAYER_VEC_BUILDING_3D_FALLBACK,
+        LAYER_VEC_BUILDING_ROOF_REFLECTION,
+    )
     style.layers.forEach { layer ->
         if (layer.id in nonBuildingExtrusions) return@forEach
-        if (layer is FillExtrusionLayer || layer.id.contains("building-3d", ignoreCase = true)) {
+        if (layer is FillExtrusionLayer || layer.id in buildingCompanionLayers || layer.id.contains("building-3d", ignoreCase = true)) {
             layer.setProperties(PropertyFactory.visibility(vis))
         }
     }
@@ -1435,6 +1810,7 @@ private fun applyScene3dVisibility(style: Style, enabled: Boolean) {
         LAYER_OSM_MICRO_SERVICE_FILL,
         LAYER_OSM_MICRO_FOOTPATH,
         LAYER_OSM_MICRO_STEPS,
+        LAYER_OSM_3D_SHADOWS,
         LAYER_OSM_3D_ROOFS,
         LAYER_OSM_3D_TREES,
     ).forEach { id ->
@@ -1454,6 +1830,7 @@ private fun syncAllOverlaysToStyle(style: Style, state: MapsUiState) {
         updateSourceGeoJson(style, SRC_VEHICLE, buildVehicleGeoJson(loc.point, state.effectiveHeadingDeg, loc.accuracyMeters, iconName))
     }
     updateSourceGeoJson(style, SRC_OSM_MICRO_PATHS, state.osmMicroPathwaysGeoJson)
+    updateSourceGeoJson(style, SRC_OSM_3D_SHADOWS, state.osm3dShadowsGeoJson)
     updateSourceGeoJson(style, SRC_OSM_3D_ROOFS, state.osm3dRoofsGeoJson)
     updateSourceGeoJson(style, SRC_OSM_3D_TREES, state.osm3dTreesGeoJson)
     updateSourceGeoJson(style, SRC_ROUTES, buildRoutesGeoJson(state.routes, state.activeRouteIndex))
@@ -1646,213 +2023,261 @@ private fun createTeslaEvMarkerBitmap(): Bitmap {
 }
 
 /**
- * Live User Blue Location Dot + Attached Forward Directional Arrow + Vision Cone.
- * Centered precisely at (size/2, size/2) for ICON_ANCHOR_CENTER, pointing straight UP (0° North)
- * so MapLibre `iconRotate(bearing)` smoothly pivots the attached arrow with the user's phone compass.
+ * 3D Sculpted Metallic Chrome Navigation Arrow with directional SE cast shadow, sunlit
+ * bright-silver left facet, shaded steel-slate right facet, specular center crease, and
+ * translucent electric-cyan forward vision aura.
+ * Centered at (size/2, size/2) pointing straight UP (0° North) so MapLibre `iconRotate(bearing)`
+ * smoothly pivots with the phone compass / GPS course.
  */
 private fun createUserBluePuckArrowBitmap(): Bitmap {
-    val size = 160
+    val size = 176
     val cx = size / 2f
     val cy = size / 2f
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    // 1. Soft directional vision cone fanning forward from the blue location puck
+    // 1. Translucent electric-cyan directional vision cone fanning forward
     paint.shader = RadialGradient(
-        cx, cy - 8f, 68f,
+        cx, cy - 6f, 76f,
         intArrayOf(
-            AndroidColor.argb(145, 59, 130, 246),
-            AndroidColor.argb(75, 56, 189, 248),
-            AndroidColor.argb(0, 56, 189, 248),
+            AndroidColor.argb(135, 34, 211, 238),
+            AndroidColor.argb(62, 6, 182, 212),
+            AndroidColor.argb(0, 6, 182, 212),
         ),
-        floatArrayOf(0f, 0.52f, 1f),
+        floatArrayOf(0f, 0.50f, 1f),
         Shader.TileMode.CLAMP,
     )
     val cone = Path().apply {
-        moveTo(cx, cy)
-        lineTo(cx - 42f, 14f)
-        quadTo(cx, 2f, cx + 42f, 14f)
+        moveTo(cx, cy + 4f)
+        lineTo(cx - 46f, 12f)
+        quadTo(cx, 0f, cx + 46f, 12f)
         close()
     }
     canvas.drawPath(cone, paint)
     paint.shader = null
 
-    // 2. Attached Forward Direction Arrow right in front of the blue dot
-    val arrowPath = Path().apply {
-        moveTo(cx, 22f)          // Crisp arrow tip pointing forward
-        lineTo(cx + 15f, 47f)    // Right wing
-        lineTo(cx, 41.5f)        // Inner chevron notch
-        lineTo(cx - 15f, 47f)    // Left wing
+    val tipY = 30f
+    val tailY = 136f
+    val notchY = 110f
+    val wingHalfW = 42f
+
+    val fullArrow = Path().apply {
+        moveTo(cx, tipY)
+        lineTo(cx + wingHalfW, tailY)
+        lineTo(cx, notchY)
+        lineTo(cx - wingHalfW, tailY)
+        close()
+    }
+    val leftFacet = Path().apply {
+        moveTo(cx, tipY)
+        lineTo(cx, notchY)
+        lineTo(cx - wingHalfW, tailY)
+        close()
+    }
+    val rightFacet = Path().apply {
+        moveTo(cx, tipY)
+        lineTo(cx + wingHalfW, tailY)
+        lineTo(cx, notchY)
         close()
     }
 
-    // Subtle elevation shadow beneath arrow
+    // 2. Grounded directional SE cast shadow underneath the floating 3D chrome arrow
     canvas.save()
-    canvas.translate(0f, 2f)
+    canvas.translate(8f, 11f)
     paint.style = Paint.Style.FILL
-    paint.color = AndroidColor.argb(85, 15, 23, 42)
-    canvas.drawPath(arrowPath, paint)
+    paint.color = AndroidColor.argb(96, 9, 17, 32)
+    canvas.drawPath(fullArrow, paint)
     canvas.restore()
 
-    // Crisp white casing around arrow so it stays razor-sharp on dark, satellite, and street maps
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 5.5f
-    paint.strokeJoin = Paint.Join.ROUND
-    paint.color = AndroidColor.WHITE
-    canvas.drawPath(arrowPath, paint)
+    // Soft contact shadow directly under base
+    canvas.save()
+    canvas.translate(3f, 5f)
+    paint.color = AndroidColor.argb(115, 15, 23, 42)
+    canvas.drawPath(fullArrow, paint)
+    canvas.restore()
 
-    // Solid vibrant blue arrow fill attached right in front of the blue puck
+    // 3. Left sunlit metallic silver-chrome facet (NW light source)
     paint.style = Paint.Style.FILL
     paint.shader = LinearGradient(
-        cx, 22f, cx, 47f,
-        AndroidColor.parseColor("#38BDF8"),
-        AndroidColor.parseColor("#1D4ED8"),
-        Shader.TileMode.CLAMP,
-    )
-    canvas.drawPath(arrowPath, paint)
-    paint.shader = null
-
-    // 3. Soft ground shadow under the blue location dot
-    paint.color = AndroidColor.argb(85, 15, 23, 42)
-    canvas.drawCircle(cx, cy + 3f, 24f, paint)
-
-    // 4. Crisp pure-white outer ring
-    paint.color = AndroidColor.WHITE
-    canvas.drawCircle(cx, cy, 22.5f, paint)
-
-    // 5. 3D spherical Cobalt Blue core
-    paint.shader = RadialGradient(
-        cx - 5f, cy - 6f, 22f,
+        cx - wingHalfW, tipY, cx, tailY,
         intArrayOf(
-            AndroidColor.parseColor("#60A5FA"),
-            AndroidColor.parseColor("#2563EB"),
-            AndroidColor.parseColor("#1E40AF"),
+            AndroidColor.parseColor("#FFFFFF"),
+            AndroidColor.parseColor("#E6EFF9"),
+            AndroidColor.parseColor("#CBD5E1"),
         ),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP,
     )
-    canvas.drawCircle(cx, cy, 17f, paint)
+    canvas.drawPath(leftFacet, paint)
+
+    // 4. Right shaded brushed-steel facet (SE shadow side)
+    paint.shader = LinearGradient(
+        cx, tipY, cx + wingHalfW, tailY,
+        intArrayOf(
+            AndroidColor.parseColor("#CBD5E1"),
+            AndroidColor.parseColor("#94A3B8"),
+            AndroidColor.parseColor("#475569"),
+        ),
+        floatArrayOf(0f, 0.48f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    canvas.drawPath(rightFacet, paint)
     paint.shader = null
 
-    // 6. Subtle 3D specular highlight dot
-    paint.color = AndroidColor.argb(125, 255, 255, 255)
-    canvas.drawCircle(cx - 5.5f, cy - 6f, 4.2f, paint)
+    // 5. Crisp dark-slate metallic bevel rim around outer arrow silhouette
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 2.6f
+    paint.strokeJoin = Paint.Join.MITER
+    paint.color = AndroidColor.parseColor("#334155")
+    canvas.drawPath(fullArrow, paint)
+
+    // 6. Specular bright-white central ridge crease + sunlit NW leading edge highlight
+    paint.strokeWidth = 2.2f
+    paint.color = AndroidColor.argb(235, 255, 255, 255)
+    canvas.drawLine(cx, tipY + 3f, cx, notchY - 2f, paint)
+    paint.strokeWidth = 1.8f
+    paint.color = AndroidColor.argb(210, 224, 247, 255)
+    canvas.drawLine(cx - 1f, tipY + 3f, cx - wingHalfW + 3f, tailY - 3f, paint)
 
     return bmp
 }
 
 /**
- * Upright, 3D-Sculpted Crimson Red Location Pin with grounded elliptical shadow,
- * spherical specular gloss, and recessed inner precision ring.
+ * Upright, 3D-Sculpted Translucent Chrome/Glass Teardrop Location Pin with directional SE
+ * grounded shadow, icy-cyan glass refraction core, brushed-silver metallic rim, and crisp
+ * top-left specular sky reflection.
  * Anchored at ICON_ANCHOR_BOTTOM with VIEWPORT alignment so it never tilts sideways.
  */
 private fun createRed3dPinBitmap(): Bitmap {
-    val w = 112
-    val h = 140
+    val w = 120
+    val h = 148
     val cx = w / 2f
-    val headCy = 44f
-    val headR = 33f
-    val tipY = 130f
+    val headCy = 46f
+    val headR = 34f
+    val tipY = 136f
 
     val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    // 1. Grounded elliptical contact shadow right beneath the pin tip
+    // 1. Directional SE grounded cast shadow + soft contact shadow beneath the pin tip
     paint.shader = RadialGradient(
-        cx, tipY + 1f, 24f,
+        cx + 9f, tipY + 1f, 28f,
         intArrayOf(
-            AndroidColor.argb(125, 15, 23, 42),
-            AndroidColor.argb(45, 15, 23, 42),
-            AndroidColor.argb(0, 15, 23, 42),
+            AndroidColor.argb(115, 9, 18, 34),
+            AndroidColor.argb(45, 9, 18, 34),
+            AndroidColor.argb(0, 9, 18, 34),
         ),
         floatArrayOf(0f, 0.55f, 1f),
         Shader.TileMode.CLAMP,
     )
-    canvas.drawOval(RectF(cx - 23f, tipY - 5f, cx + 23f, tipY + 8f), paint)
+    canvas.drawOval(RectF(cx - 16f, tipY - 5f, cx + 34f, tipY + 9f), paint)
     paint.shader = null
 
-    // 2. Smooth vertical 3D teardrop pin contour (symmetrical, zero diagonal tilt)
+    // Subtle cyan light reflection pool beneath the translucent glass tip
+    paint.shader = RadialGradient(
+        cx, tipY, 16f,
+        intArrayOf(
+            AndroidColor.argb(95, 34, 211, 238),
+            AndroidColor.argb(0, 34, 211, 238),
+        ),
+        floatArrayOf(0f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    canvas.drawOval(RectF(cx - 16f, tipY - 4f, cx + 16f, tipY + 5f), paint)
+    paint.shader = null
+
+    // 2. Smooth vertical 3D teardrop contour
     val pinPath = Path().apply {
         moveTo(cx, tipY)
-        // Left tapering curve up into circular head
         cubicTo(
-            cx - 6f, tipY - 26f,
+            cx - 6f, tipY - 28f,
             cx - headR, headCy + 26f,
             cx - headR, headCy,
         )
-        // Top semicircular dome
         arcTo(
             RectF(cx - headR, headCy - headR, cx + headR, headCy + headR),
             180f,
             180f,
             false,
         )
-        // Right tapering curve back down to pinpoint tip
         cubicTo(
             cx + headR, headCy + 26f,
-            cx + 6f, tipY - 26f,
+            cx + 6f, tipY - 28f,
             cx, tipY,
         )
         close()
     }
 
-    // Crisp outer white halo outline for strong legibility over all map styles
-    paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 5f
-    paint.strokeJoin = Paint.Join.ROUND
-    paint.color = AndroidColor.WHITE
-    canvas.drawPath(pinPath, paint)
-
-    // Sculpted 3D Crimson Red radial gradient fill (lit top-left, deep ruby right & neck)
+    // Translucent brushed chrome + cool sky-cyan glass body
     paint.style = Paint.Style.FILL
     paint.shader = RadialGradient(
-        cx - 12f, headCy - 14f, 68f,
+        cx - 12f, headCy - 16f, 76f,
         intArrayOf(
-            AndroidColor.parseColor("#FF7A7A"),
-            AndroidColor.parseColor("#EF4444"),
-            AndroidColor.parseColor("#DC2626"),
-            AndroidColor.parseColor("#991B1B"),
+            AndroidColor.argb(242, 248, 252, 255),
+            AndroidColor.argb(228, 186, 230, 253),
+            AndroidColor.argb(215, 100, 145, 185),
+            AndroidColor.argb(238, 45, 68, 96),
         ),
-        floatArrayOf(0f, 0.28f, 0.66f, 1f),
+        floatArrayOf(0f, 0.28f, 0.65f, 1f),
         Shader.TileMode.CLAMP,
     )
     canvas.drawPath(pinPath, paint)
     paint.shader = null
 
-    // Fine dark-crimson contour rim for crisp 3D edge definition
+    // Metallic chrome outer bezel + dark steel contour for crisp contrast on all maps
     paint.style = Paint.Style.STROKE
-    paint.strokeWidth = 1.8f
-    paint.color = AndroidColor.parseColor("#7F1D1D")
+    paint.strokeWidth = 4.2f
+    paint.strokeJoin = Paint.Join.ROUND
+    paint.shader = LinearGradient(
+        cx - headR, headCy - headR, cx + headR, tipY,
+        AndroidColor.parseColor("#FFFFFF"),
+        AndroidColor.parseColor("#475569"),
+        Shader.TileMode.CLAMP,
+    )
+    canvas.drawPath(pinPath, paint)
+    paint.shader = null
+
+    paint.strokeWidth = 1.4f
+    paint.color = AndroidColor.parseColor("#1E293B")
     canvas.drawPath(pinPath, paint)
 
-    // 3. Upper-left 3D specular gloss highlight on the dome
+    // 3. Upper-left curved specular sky-glass reflection arc
     paint.style = Paint.Style.FILL
     paint.shader = LinearGradient(
-        cx - 22f, headCy - 26f, cx - 2f, headCy - 8f,
-        AndroidColor.argb(140, 255, 255, 255),
+        cx - 24f, headCy - 28f, cx + 2f, headCy - 6f,
+        AndroidColor.argb(210, 255, 255, 255),
         AndroidColor.argb(0, 255, 255, 255),
         Shader.TileMode.CLAMP,
     )
-    canvas.drawOval(RectF(cx - 24f, headCy - 27f, cx + 2f, headCy - 10f), paint)
+    canvas.drawOval(RectF(cx - 25f, headCy - 28f, cx + 3f, headCy - 10f), paint)
     paint.shader = null
 
-    // 4. Recessed inner 3D bevel + crisp white ring + dark ruby precision pupil
-    paint.color = AndroidColor.parseColor("#991B1B")
-    canvas.drawCircle(cx, headCy + 1f, 15.5f, paint)
+    // 4. Recessed glass-chrome inner ring + luminous cyan core
+    paint.color = AndroidColor.argb(170, 30, 41, 59)
+    canvas.drawCircle(cx, headCy + 1.5f, 16f, paint)
 
     paint.shader = LinearGradient(
         cx, headCy - 14f, cx, headCy + 14f,
         AndroidColor.parseColor("#FFFFFF"),
-        AndroidColor.parseColor("#E2E8F0"),
+        AndroidColor.parseColor("#CBD5E1"),
         Shader.TileMode.CLAMP,
     )
-    canvas.drawCircle(cx, headCy, 13.5f, paint)
+    canvas.drawCircle(cx, headCy, 14f, paint)
     paint.shader = null
 
-    paint.color = AndroidColor.parseColor("#B91C1C")
-    canvas.drawCircle(cx, headCy, 5.5f, paint)
+    paint.shader = RadialGradient(
+        cx - 2f, headCy - 2f, 9f,
+        intArrayOf(
+            AndroidColor.parseColor("#67E8F9"),
+            AndroidColor.parseColor("#0284C7"),
+        ),
+        floatArrayOf(0f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    canvas.drawCircle(cx, headCy, 7.5f, paint)
+    paint.shader = null
 
     return bmp
 }

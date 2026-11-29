@@ -1319,4 +1319,152 @@ class ClipperCoreMathTests {
         )
         assertEquals("http://192.168.1.50:4123/v1/audio/speech", chatterReq.url.toString())
     }
+
+    @Test
+    fun gpsLocationStabilizer_blocksRandomJumpsStaleFixesAndIndoorJitter() {
+        val stabilizer = com.example.core.maps.GpsLocationStabilizer()
+        val baseTime = 1_750_000_000_000L
+        val origin = com.example.core.maps.GeoPoint(37.77490, -122.41940)
+
+        // 1. Rejects Null Island (0, 0) & NaN
+        assertEquals(
+            null,
+            stabilizer.filter(
+                com.example.core.maps.LiveGpsTelemetry(
+                    point = com.example.core.maps.GeoPoint(0.0, 0.0),
+                    accuracyMeters = 5f,
+                    speedMps = 0f,
+                    altitudeMeters = 0.0,
+                    gpsBearingDegrees = null,
+                    provider = "gps",
+                    timestampMs = baseTime,
+                ),
+            ),
+        )
+
+        // 2. Accepts first valid high-precision GPS lock
+        val initial = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = origin,
+                accuracyMeters = 6f,
+                speedMps = 0f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = null,
+                provider = "gps",
+                timestampMs = baseTime,
+            ),
+        )
+        assertTrue(initial != null)
+        assertEquals(origin.lat, initial!!.point.lat, 1e-6)
+
+        // 3. Rejects stale out-of-order cached fix from earlier timestamp
+        val stale = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = com.example.core.maps.GeoPoint(37.7810, -122.4100),
+                accuracyMeters = 12f,
+                speedMps = 0f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = null,
+                provider = "network",
+                timestampMs = baseTime - 4_000L,
+            ),
+        )
+        assertEquals(null, stale)
+
+        // 4. Rejects sudden coarse cell-tower / Wi-Fi bounce (300m away, 180m accuracy)
+        val cellBounce = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = com.example.core.maps.GeoPoint(37.7775, -122.4194),
+                accuracyMeters = 180f,
+                speedMps = 0f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = null,
+                provider = "network",
+                timestampMs = baseTime + 1_000L,
+            ),
+        )
+        assertEquals(null, cellBounce)
+
+        // 5. Rejects single-tick impossible 1.5 km teleportation glitch
+        val teleportGlitch = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = com.example.core.maps.GeoPoint(37.7890, -122.4194),
+                accuracyMeters = 10f,
+                speedMps = 0f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = null,
+                provider = "fused",
+                timestampMs = baseTime + 2_000L,
+            ),
+        )
+        assertEquals(null, teleportGlitch)
+
+        // 6. Stationary indoor micro-drift (+/- 4.5m jitter) holds position rock-solid (< 0.5m drift)
+        val jittered = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = com.example.core.maps.GeoPoint(37.77494, -122.41936),
+                accuracyMeters = 14f,
+                speedMps = 0.2f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = null,
+                provider = "fused",
+                timestampMs = baseTime + 3_000L,
+            ),
+        )
+        assertTrue(jittered != null)
+        val stationaryDrift = com.example.core.maps.MapsGeoMath.haversineMeters(origin, jittered!!.point)
+        assertTrue("Expected < 1m stationary drift, got $stationaryDrift", stationaryDrift < 1.0)
+
+        // 7. Real walking/driving motion converges smoothly via Kalman gain
+        val movedTarget = com.example.core.maps.GeoPoint(37.77535, -122.41940) // ~50m North
+        val moving1 = stabilizer.filter(
+            com.example.core.maps.LiveGpsTelemetry(
+                point = movedTarget,
+                accuracyMeters = 5f,
+                speedMps = 12f,
+                altitudeMeters = 15.0,
+                gpsBearingDegrees = 0f,
+                provider = "gps",
+                timestampMs = baseTime + 7_000L,
+            ),
+        )
+        assertTrue(moving1 != null)
+        assertTrue(moving1!!.point.lat > origin.lat + 0.00025)
+    }
+
+    @Test
+    fun osm3dSceneEngine_projectsGeodesicSouthEastCastShadowsProportionally() {
+        val footprint = listOf(
+            com.example.core.maps.GeoPoint(37.77500, -122.41950),
+            com.example.core.maps.GeoPoint(37.77500, -122.41930),
+            com.example.core.maps.GeoPoint(37.77485, -122.41930),
+            com.example.core.maps.GeoPoint(37.77485, -122.41950),
+        )
+        val shortShadow = com.example.core.maps.Osm3dSceneEngine.projectDirectionalShadowPolygon(
+            footprint = footprint,
+            heightMeters = 10.0,
+            sunAzimuthDeg = 315.0,
+            sunElevationDeg = 42.0,
+        )
+        val tallShadow = com.example.core.maps.Osm3dSceneEngine.projectDirectionalShadowPolygon(
+            footprint = footprint,
+            heightMeters = 32.0,
+            sunAzimuthDeg = 315.0,
+            sunElevationDeg = 42.0,
+        )
+        assertTrue(shortShadow.size >= 4)
+        assertTrue(tallShadow.size >= 4)
+
+        val baseMinLat = footprint.minOf { it.lat }
+        val baseMaxLng = footprint.maxOf { it.lng }
+
+        // Sun from NW (315°) must cast shadow strictly SE (lower latitude, higher longitude)
+        assertTrue(shortShadow.minOf { it.lat } < baseMinLat)
+        assertTrue(shortShadow.maxOf { it.lng } > baseMaxLng)
+
+        // Taller building must project strictly farther South and East than shorter building
+        assertTrue(tallShadow.minOf { it.lat } < shortShadow.minOf { it.lat })
+        assertTrue(tallShadow.maxOf { it.lng } > shortShadow.maxOf { it.lng })
+    }
 }
+

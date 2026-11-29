@@ -11,6 +11,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
@@ -35,52 +36,81 @@ data class LiveGpsTelemetry(
 /**
  * Real foreground Android GPS + Gimbal-Lock-Free Hardware Compass sensor tracker.
  * Uses Google Play Services FusedLocationProviderClient for fast high-precision fixes
- * with automatic fallback to native Android LocationManager (GPS + Network).
+ * with automatic fallback to native Android LocationManager (GPS-prioritized over Network),
+ * passed through [GpsLocationStabilizer] to eliminate random point jumps and indoor drift.
  */
 object DeviceLocationSensorTracker {
+
+    private const val MAX_INITIAL_CACHE_AGE_MS = 90_000L
+    private const val GPS_PRIORITY_HOLD_MS = 12_000L
 
     @SuppressLint("MissingPermission")
     fun observeLocationUpdates(context: Context): Flow<LiveGpsTelemetry> = callbackFlow {
         val appCtx = context.applicationContext
         val fusedClient = runCatching { LocationServices.getFusedLocationProviderClient(appCtx) }.getOrNull()
         val locationManager = appCtx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val stabilizer = GpsLocationStabilizer()
+        var hasLiveUpdate = false
+        var lastGpsProviderElapsedMs = 0L
 
-        fun emitLocation(loc: Location) {
-            trySend(
-                LiveGpsTelemetry(
-                    point = GeoPoint(loc.latitude, loc.longitude),
-                    accuracyMeters = loc.accuracy.coerceAtLeast(1f),
-                    speedMps = if (loc.hasSpeed()) loc.speed.coerceAtLeast(0f) else 0f,
-                    altitudeMeters = if (loc.hasAltitude()) loc.altitude else 0.0,
-                    gpsBearingDegrees = if (loc.hasBearing() && loc.speed > 1.8f) loc.bearing else null,
-                    provider = loc.provider ?: "fused",
-                    timestampMs = loc.time,
-                ),
+        fun locationAgeMs(loc: Location): Long {
+            val elapsedNs = loc.elapsedRealtimeNanos
+            return if (elapsedNs > 0L) {
+                ((SystemClock.elapsedRealtimeNanos() - elapsedNs) / 1_000_000L).coerceAtLeast(0L)
+            } else {
+                (System.currentTimeMillis() - loc.time).coerceAtLeast(0L)
+            }
+        }
+
+        fun emitLocation(loc: Location, isCached: Boolean) {
+            if (isCached) {
+                if (hasLiveUpdate) return
+                if (locationAgeMs(loc) > MAX_INITIAL_CACHE_AGE_MS) return
+                if (loc.accuracy > 120f) return
+            } else {
+                hasLiveUpdate = true
+                if (loc.provider == LocationManager.GPS_PROVIDER) {
+                    lastGpsProviderElapsedMs = SystemClock.elapsedRealtime()
+                } else if (
+                    loc.provider == LocationManager.NETWORK_PROVIDER &&
+                    lastGpsProviderElapsedMs > 0L &&
+                    (SystemClock.elapsedRealtime() - lastGpsProviderElapsedMs) < GPS_PRIORITY_HOLD_MS
+                ) {
+                    // Never allow coarse network cell-tower pings to override an active GPS lock
+                    return
+                }
+            }
+
+            val raw = LiveGpsTelemetry(
+                point = GeoPoint(loc.latitude, loc.longitude),
+                accuracyMeters = loc.accuracy.takeIf { it.isFinite() && it > 0f }?.coerceAtLeast(1f) ?: 50f,
+                speedMps = if (loc.hasSpeed() && loc.speed.isFinite()) loc.speed.coerceAtLeast(0f) else 0f,
+                altitudeMeters = if (loc.hasAltitude() && loc.altitude.isFinite()) loc.altitude else 0.0,
+                gpsBearingDegrees = if (loc.hasBearing() && loc.hasSpeed() && loc.speed > 1.8f) loc.bearing else null,
+                provider = loc.provider ?: "fused",
+                timestampMs = loc.time.takeIf { it > 0L } ?: System.currentTimeMillis(),
             )
+            val stabilized = stabilizer.filter(raw) ?: return
+            trySend(stabilized)
         }
 
-        // 1. Instant last known location
-        fusedClient?.lastLocation?.addOnSuccessListener { loc ->
-            if (loc != null) emitLocation(loc)
-        }
-        runCatching {
-            val bestLast = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                .mapNotNull { provider -> locationManager?.getLastKnownLocation(provider) }
-                .maxByOrNull { it.time }
-            if (bestLast != null) emitLocation(bestLast)
-        }
-
-        // 2. High-accuracy 1 Hz Fused updates
+        // 1. High-accuracy 1 Hz Fused updates (registered BEFORE cache probe so fresh fixes win)
         val fusedCallback = object : LocationCallback() {
             override fun onLocationResult(result: LocationResult) {
-                result.lastLocation?.let { emitLocation(it) }
+                val best = result.locations
+                    .filter { it.accuracy > 0f }
+                    .maxByOrNull { it.time }
+                    ?: result.lastLocation
+                    ?: return
+                emitLocation(best, isCached = false)
             }
         }
         var registeredFused = false
         if (fusedClient != null) {
             val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
-                .setMinUpdateIntervalMillis(500L)
-                .setMinUpdateDistanceMeters(0.5f)
+                .setMinUpdateIntervalMillis(600L)
+                .setMinUpdateDistanceMeters(1.0f)
+                .setWaitForAccurateLocation(true)
                 .build()
             registeredFused = runCatching {
                 fusedClient.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
@@ -88,9 +118,24 @@ object DeviceLocationSensorTracker {
             }.getOrDefault(false)
         }
 
-        // 3. Fallback to native LocationManager
+        // 2. Single freshest non-stale cached fix only (never race both Fused + LocationManager caches!)
+        if (registeredFused && fusedClient != null) {
+            fusedClient.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null) emitLocation(loc, isCached = true)
+            }
+        } else {
+            runCatching {
+                val bestLast = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { provider -> locationManager?.getLastKnownLocation(provider) }
+                    .filter { locationAgeMs(it) <= MAX_INITIAL_CACHE_AGE_MS }
+                    .minByOrNull { it.accuracy }
+                if (bestLast != null) emitLocation(bestLast, isCached = true)
+            }
+        }
+
+        // 3. Fallback to native LocationManager (with GPS priority over Network)
         val legacyListener = object : LocationListener {
-            override fun onLocationChanged(location: Location) = emitLocation(location)
+            override fun onLocationChanged(location: Location) = emitLocation(location, isCached = false)
             @Deprecated("Deprecated in Java")
             override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
         }
@@ -99,7 +144,7 @@ object DeviceLocationSensorTracker {
             listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER).forEach { provider ->
                 runCatching {
                     if (locationManager.isProviderEnabled(provider)) {
-                        locationManager.requestLocationUpdates(provider, 1000L, 1f, legacyListener, Looper.getMainLooper())
+                        locationManager.requestLocationUpdates(provider, 1000L, 1.5f, legacyListener, Looper.getMainLooper())
                         registeredLegacy = true
                     }
                 }

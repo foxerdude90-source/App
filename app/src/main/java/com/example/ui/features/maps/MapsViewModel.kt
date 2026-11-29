@@ -76,6 +76,7 @@ data class MapsUiState(
     val osmMicroPathwaysGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
     val osm3dRoofsGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
     val osm3dTreesGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
+    val osm3dShadowsGeoJson: String = Osm3dSceneEngine.EMPTY_FEATURE_COLLECTION,
     val osmScenePathCount: Int = 0,
     val osmSceneRoofCount: Int = 0,
     val osmSceneTreeCount: Int = 0,
@@ -232,6 +233,7 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onLocationPermissionResult(granted: Boolean, userInitiated: Boolean = true) {
+        val wasGranted = _uiState.value.hasLocationPermission
         _uiState.update {
             it.copy(
                 hasLocationPermission = granted,
@@ -244,7 +246,9 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (granted) {
-            snappedInitialFix = false
+            if (!wasGranted || _uiState.value.liveLocation == null) {
+                snappedInitialFix = false
+            }
             startLocationTracking()
         }
     }
@@ -311,6 +315,10 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun handleIncomingGpsFix(fix: LiveGpsTelemetry) {
         val prevState = _uiState.value
+        val prevFix = prevState.liveLocation
+        if (prevFix != null && fix.timestampMs < prevFix.timestampMs && (prevFix.timestampMs - fix.timestampMs) < 120_000L) {
+            return
+        }
         val shouldSnap = !snappedInitialFix
         if (shouldSnap) snappedInitialFix = true
 
@@ -1288,6 +1296,7 @@ class MapsViewModel(application: Application) : AndroidViewModel(application) {
                     osmMicroPathwaysGeoJson = bundle.pathwaysGeoJson,
                     osm3dRoofsGeoJson = bundle.roofsGeoJson,
                     osm3dTreesGeoJson = bundle.treesGeoJson,
+                    osm3dShadowsGeoJson = bundle.shadowsGeoJson,
                     osmScenePathCount = bundle.pathwaysCount,
                     osmSceneRoofCount = bundle.roofsCount,
                     osmSceneTreeCount = bundle.treesCount,
