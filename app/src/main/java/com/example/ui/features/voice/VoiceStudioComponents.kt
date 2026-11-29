@@ -226,7 +226,7 @@ private fun ModelPackRow(
                                 contentColor = StudioWhite,
                             ),
                             modifier = Modifier
-                                .height(38.dp)
+                                .height(48.dp)
                                 .testTag("voice_model_download_${pack.id}"),
                         ) {
                             Icon(

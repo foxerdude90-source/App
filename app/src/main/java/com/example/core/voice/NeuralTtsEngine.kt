@@ -17,11 +17,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -334,11 +332,7 @@ object NeuralTtsEngine {
                 .post(multipart)
                 .build()
         } else {
-            val json = JSONObject().apply {
-                put("text", script)
-                put("language", language)
-                put("speaker_wav", "default")
-            }.toString()
+            val json = """{"text":${quoteJson(script)},"language":${quoteJson(language)},"speaker_wav":"default"}"""
             Request.Builder()
                 .url(endpoint)
                 .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -379,19 +373,37 @@ object NeuralTtsEngine {
                 .post(multipart)
                 .build()
         } else {
-            val json = JSONObject().apply {
-                put("input", script)
-                put("voice", "default")
-                put("response_format", "wav")
-                put("speed", speed.toDouble())
-                put("exaggeration", exaggeration.toDouble())
-                put("cfg_weight", 0.5)
-            }.toString()
+            val spd = String.format(Locale.US, "%.2f", speed)
+            val exag = String.format(Locale.US, "%.2f", exaggeration)
+            val json = """{"input":${quoteJson(script)},"voice":"default","response_format":"wav","speed":$spd,"exaggeration":$exag,"cfg_weight":0.50}"""
             Request.Builder()
                 .url(endpoint)
                 .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
         }
+    }
+
+    private fun quoteJson(value: String): String {
+        val sb = StringBuilder(value.length + 2)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (ch.code < 0x20) {
+                    sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        sb.append('"')
+        return sb.toString()
     }
 
     private fun VoiceEngineBackend.defaultRate(): Int = when (this) {
