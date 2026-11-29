@@ -57,8 +57,8 @@
     <string name="cutout_export_png">Export PNG</string>
 
     <!-- Voice Studio Screen -->
-    <string name="voice_title">Voice Studio &amp; Cloning</string>
-    <string name="voice_subtitle">16 studio voices, phrasing &amp; reliability tuning, plus real microphone &amp; audio-file acoustic voice cloning.</string>
+    <string name="voice_title">Neural Voice Studio</string>
+    <string name="voice_subtitle">Kokoro-82M &amp; Piper VITS offline neural models, Edge-TTS, XTTS-v2 &amp; Chatterbox server cloning in uncompressed 24-bit PCM WAV.</string>
 
     <!-- Pro Lab Screen -->
     <string name="studio_title">Pro Media Lab</string>

@@ -1,6 +1,10 @@
 package com.example.ui.features.voice
 
 import android.app.Application
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -8,15 +12,24 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
+import com.example.core.voice.AudioBitDepth
 import com.example.core.voice.ClonedVoiceAnalysis
+import com.example.core.voice.GithubVoiceModelCatalog
+import com.example.core.voice.GithubVoiceModelManager
+import com.example.core.voice.GithubVoiceModelPack
+import com.example.core.voice.ModelPackStatus
+import com.example.core.voice.NeuralTtsEngine
 import com.example.core.voice.PhrasingStyle
 import com.example.core.voice.StudioRoomPreset
 import com.example.core.voice.VoiceCategory
+import com.example.core.voice.VoiceEngineBackend
+import com.example.core.voice.VoiceEngineFilter
 import com.example.core.voice.VoiceGenerationParams
 import com.example.core.voice.VoicePresetCatalog
 import com.example.core.voice.VoiceProfile
 import com.example.core.voice.VoiceStudioDspEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,15 +38,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class VoiceUiState(
     val voices: List<VoiceProfile> = VoicePresetCatalog.builtInVoices,
+    val selectedEngineFilter: VoiceEngineFilter = VoiceEngineFilter.ALL,
     val selectedCategory: VoiceCategory = VoiceCategory.ALL,
     val selectedVoiceId: String = VoicePresetCatalog.builtInVoices.first().id,
-    val scriptText: String = "Welcome to Clipper Voice Studio. Adjust phrasing, reliability, and studio acoustics, or clone any voice right on your device.",
+    val scriptText: String = "Welcome to Clipper Neural Voice Studio. Every voice renders pure, uncompressed PCM audio with zero dynamic compression.",
     val params: VoiceGenerationParams = VoiceGenerationParams(),
+    // Open-source GitHub model packs (Kokoro-82M & Piper VITS via sherpa-onnx)
+    val modelPacks: List<ModelPackStatus> = emptyList(),
+    val showModelsDrawer: Boolean = true,
+    // Self-hosted zero-shot clone server configuration (Coqui XTTS-v2 & Chatterbox)
+    val xttsServerUrl: String = "",
+    val chatterboxServerUrl: String = "",
+    val activeReferenceWavPath: String? = null,
+    val activeReferenceLabel: String? = null,
     // Voice cloning state (Mic & File Upload)
     val cloneNameInput: String = "",
     val isRecordingMic: Boolean = false,
@@ -44,8 +67,12 @@ data class VoiceUiState(
     // Speech synthesis & playback state
     val isGenerating: Boolean = false,
     val generationProgress: Float = 0f,
+    val generationStatusLabel: String = "",
     val generatedWavFile: File? = null,
     val generatedDurationMs: Long = 0L,
+    val generatedSampleRateHz: Int = 24000,
+    val generatedBitsPerSample: Int = 24,
+    val generatedEngineUsed: VoiceEngineBackend? = null,
     val generatedWaveform: List<Float> = emptyList(),
     val isPlaying: Boolean = false,
     val playbackProgress: Float = 0f,
@@ -55,17 +82,53 @@ data class VoiceUiState(
     val selectedVoice: VoiceProfile
         get() = voices.firstOrNull { it.id == selectedVoiceId } ?: voices.first()
 
+    val installedPackIds: Set<String>
+        get() = modelPacks.filter { it.isInstalled }.map { it.pack.id }.toSet()
+
+    val isSelectedVoiceReadyLocally: Boolean
+        get() {
+            val v = selectedVoice
+            return when (v.engine) {
+                VoiceEngineBackend.KOKORO_LOCAL ->
+                    installedPackIds.contains(GithubVoiceModelCatalog.KOKORO_FP32_PACK_ID) ||
+                        installedPackIds.contains(GithubVoiceModelCatalog.KOKORO_INT8_PACK_ID)
+                VoiceEngineBackend.PIPER_LOCAL ->
+                    v.modelPackId != null && installedPackIds.contains(v.modelPackId)
+                else -> true
+            }
+        }
+
     val filteredVoices: List<VoiceProfile>
-        get() = when (selectedCategory) {
-            VoiceCategory.ALL -> voices
-            VoiceCategory.CLONED -> voices.filter { it.isCloned }
-            else -> voices.filter { it.category == selectedCategory }
+        get() = voices.filter { v ->
+            val engineMatches = when (selectedEngineFilter) {
+                VoiceEngineFilter.ALL -> true
+                VoiceEngineFilter.KOKORO -> v.engine == VoiceEngineBackend.KOKORO_LOCAL
+                VoiceEngineFilter.PIPER -> v.engine == VoiceEngineBackend.PIPER_LOCAL
+                VoiceEngineFilter.EDGE -> v.engine == VoiceEngineBackend.EDGE_NEURAL
+                VoiceEngineFilter.CLONE_SERVER ->
+                    v.engine == VoiceEngineBackend.SELF_HOSTED_XTTS ||
+                        v.engine == VoiceEngineBackend.SELF_HOSTED_CHATTERBOX ||
+                        v.isCloned
+            }
+            val categoryMatches = when (selectedCategory) {
+                VoiceCategory.ALL -> true
+                VoiceCategory.CLONED -> v.isCloned
+                else -> v.category == selectedCategory
+            }
+            engineMatches && categoryMatches
         }
 }
 
 class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val _uiState = MutableStateFlow(VoiceUiState())
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val _uiState = MutableStateFlow(
+        VoiceUiState(
+            xttsServerUrl = prefs.getString(KEY_XTTS_URL, "").orEmpty(),
+            chatterboxServerUrl = prefs.getString(KEY_CHATTERBOX_URL, "").orEmpty(),
+        ),
+    )
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
 
     private val recordingActive = AtomicBoolean(false)
@@ -73,7 +136,43 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     private var timerJob: Job? = null
     private var generateJob: Job? = null
     private var playbackJob: Job? = null
+    private val downloadJobs = mutableMapOf<String, Job>()
     private var mediaPlayer: MediaPlayer? = null
+    private var pcmAudioTrack: AudioTrack? = null
+
+    init {
+        refreshInstalledModelPacks()
+    }
+
+    fun refreshInstalledModelPacks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val statuses = GithubVoiceModelManager.getAllPackStatuses(getApplication())
+            _uiState.update { state ->
+                val currentById = state.modelPacks.associateBy { it.pack.id }
+                val merged = statuses.map { fresh ->
+                    val existing = currentById[fresh.pack.id]
+                    if (existing != null && existing.isDownloading) {
+                        fresh.copy(
+                            isDownloading = true,
+                            downloadProgress = existing.downloadProgress,
+                            statusText = existing.statusText,
+                        )
+                    } else {
+                        fresh
+                    }
+                }
+                state.copy(modelPacks = merged)
+            }
+        }
+    }
+
+    fun toggleModelsDrawer() {
+        _uiState.update { it.copy(showModelsDrawer = !it.showModelsDrawer) }
+    }
+
+    fun selectEngineFilter(filter: VoiceEngineFilter) {
+        _uiState.update { it.copy(selectedEngineFilter = filter) }
+    }
 
     fun selectCategory(category: VoiceCategory) {
         _uiState.update { it.copy(selectedCategory = category) }
@@ -89,6 +188,16 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCloneName(name: String) {
         _uiState.update { it.copy(cloneNameInput = name) }
+    }
+
+    fun updateXttsServerUrl(url: String) {
+        prefs.edit().putString(KEY_XTTS_URL, url).apply()
+        _uiState.update { it.copy(xttsServerUrl = url, errorMessage = null) }
+    }
+
+    fun updateChatterboxServerUrl(url: String) {
+        prefs.edit().putString(KEY_CHATTERBOX_URL, url).apply()
+        _uiState.update { it.copy(chatterboxServerUrl = url, errorMessage = null) }
     }
 
     fun updateSpeed(speed: Float) {
@@ -119,12 +228,97 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(params = it.params.copy(roomPreset = room)) }
     }
 
+    fun selectBitDepth(bitDepth: AudioBitDepth) {
+        _uiState.update { it.copy(params = it.params.copy(bitDepth = bitDepth)) }
+    }
+
+    fun togglePureUncompressedMode(enabled: Boolean) {
+        _uiState.update { it.copy(params = it.params.copy(pureUncompressedMode = enabled)) }
+    }
+
     fun resetControls() {
         _uiState.update { it.copy(params = VoiceGenerationParams()) }
     }
 
     // -------------------------------------------------------------------------
-    // REAL MICROPHONE VOICE CLONING
+    // GITHUB OPEN-SOURCE NEURAL MODEL PACK DOWNLOADER (KOKORO-82M & PIPER VITS)
+    // -------------------------------------------------------------------------
+
+    fun downloadModelPack(packId: String) {
+        val pack = GithubVoiceModelCatalog.byId(packId) ?: return
+        if (downloadJobs[packId]?.isActive == true) return
+
+        updatePackStatus(packId) {
+            it.copy(isDownloading = true, downloadProgress = 0.02f, statusText = "Starting GitHub download...")
+        }
+        _uiState.update { it.copy(errorMessage = null) }
+
+        val job = viewModelScope.launch {
+            try {
+                GithubVoiceModelManager.downloadAndInstallPack(
+                    context = getApplication(),
+                    pack = pack,
+                    onProgress = { progress, statusText ->
+                        updatePackStatus(packId) {
+                            it.copy(isDownloading = true, downloadProgress = progress, statusText = statusText)
+                        }
+                    },
+                )
+                val sizeBytes = GithubVoiceModelManager.getPackDiskSizeBytes(getApplication(), packId)
+                updatePackStatus(packId) {
+                    it.copy(
+                        isInstalled = true,
+                        installedSizeBytes = sizeBytes,
+                        isDownloading = false,
+                        downloadProgress = 1f,
+                        statusText = "Ready offline",
+                    )
+                }
+            } catch (ce: CancellationException) {
+                updatePackStatus(packId) {
+                    it.copy(isDownloading = false, downloadProgress = 0f, statusText = "Download cancelled")
+                }
+                throw ce
+            } catch (t: Throwable) {
+                updatePackStatus(packId) {
+                    it.copy(isDownloading = false, downloadProgress = 0f, statusText = null)
+                }
+                _uiState.update {
+                    it.copy(errorMessage = t.message ?: "Failed to download ${pack.title} from GitHub Releases.")
+                }
+            } finally {
+                downloadJobs.remove(packId)
+            }
+        }
+        downloadJobs[packId] = job
+    }
+
+    fun cancelModelPackDownload(packId: String) {
+        downloadJobs.remove(packId)?.cancel()
+    }
+
+    fun deleteModelPack(packId: String) {
+        downloadJobs.remove(packId)?.cancel()
+        viewModelScope.launch(Dispatchers.IO) {
+            NeuralTtsEngine.releaseCachedLocalTts()
+            GithubVoiceModelManager.deletePack(getApplication(), packId)
+            updatePackStatus(packId) {
+                it.copy(isInstalled = false, installedSizeBytes = 0L, isDownloading = false, downloadProgress = 0f, statusText = null)
+            }
+        }
+    }
+
+    private fun updatePackStatus(packId: String, transform: (ModelPackStatus) -> ModelPackStatus) {
+        _uiState.update { state ->
+            val updated = state.modelPacks.map { status ->
+                if (status.pack.id == packId) transform(status) else status
+            }
+            state.copy(modelPacks = updated)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // REAL MICROPHONE & FILE VOICE CLONING (SAVES UNCOMPRESSED REFERENCE WAV)
     // -------------------------------------------------------------------------
 
     fun startMicCloneRecording() {
@@ -159,7 +353,7 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                 val decoded = VoiceStudioDspEngine.recordMicSamplePcm(
                     isRecordingFlag = { recordingActive.get() },
                     onLevel = { lvl -> _uiState.update { it.copy(micLevel = lvl) } },
-                    sampleRate = 22050,
+                    sampleRate = 24000,
                     maxSeconds = 12,
                 )
                 _uiState.update {
@@ -171,11 +365,14 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val customName = _uiState.value.cloneNameInput.trim()
                     .ifBlank { "My Mic Clone #${_uiState.value.voices.count { it.isCloned } + 1}" }
+                val clonesDir = File(getApplication<Application>().filesDir, "voice_clones").apply { mkdirs() }
+                val refWav = File(clonesDir, "mic_ref_${System.currentTimeMillis()}.wav")
                 val (profile, analysis) = VoiceStudioDspEngine.analyzeVoiceSamplePcm(
                     samples = decoded.samples,
                     sampleRate = decoded.sampleRate,
                     voiceName = customName,
-                    sourceLabel = "Mic Capture",
+                    sourceLabel = "Mic Capture (24 kHz PCM)",
+                    referenceWavFile = refWav,
                 )
                 _uiState.update { state ->
                     state.copy(
@@ -183,8 +380,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                         voices = listOf(profile) + state.voices,
                         selectedVoiceId = profile.id,
                         selectedCategory = VoiceCategory.ALL,
+                        selectedEngineFilter = VoiceEngineFilter.ALL,
                         cloneNameInput = "",
                         lastCloneAnalysis = analysis,
+                        activeReferenceWavPath = refWav.absolutePath,
+                        activeReferenceLabel = "$customName (${refWav.name})",
                     )
                 }
             } catch (ce: CancellationException) {
@@ -200,7 +400,7 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                         isRecordingMic = false,
                         isAnalyzingClone = false,
                         micLevel = 0f,
-                        errorMessage = t.message ?: "Microphone capture failed. Hold and speak clearly for at least 2 seconds.",
+                        errorMessage = t.message ?: "Microphone capture failed. Speak clearly for at least 2 seconds.",
                     )
                 }
             } finally {
@@ -213,10 +413,6 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         recordingActive.set(false)
         timerJob?.cancel()
     }
-
-    // -------------------------------------------------------------------------
-    // REAL AUDIO FILE UPLOAD VOICE CLONING
-    // -------------------------------------------------------------------------
 
     fun cloneFromAudioUri(uri: Uri) {
         stopPlayback()
@@ -235,11 +431,14 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 val customName = _uiState.value.cloneNameInput.trim()
                     .ifBlank { "Uploaded Clone #${_uiState.value.voices.count { it.isCloned } + 1}" }
+                val clonesDir = File(getApplication<Application>().filesDir, "voice_clones").apply { mkdirs() }
+                val refWav = File(clonesDir, "upload_ref_${System.currentTimeMillis()}.wav")
                 val (profile, analysis) = VoiceStudioDspEngine.analyzeVoiceSamplePcm(
                     samples = decoded.samples,
                     sampleRate = decoded.sampleRate,
                     voiceName = customName,
-                    sourceLabel = "Audio Upload",
+                    sourceLabel = "Uploaded WAV Reference",
+                    referenceWavFile = refWav,
                 )
                 _uiState.update { state ->
                     state.copy(
@@ -247,8 +446,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                         voices = listOf(profile) + state.voices,
                         selectedVoiceId = profile.id,
                         selectedCategory = VoiceCategory.ALL,
+                        selectedEngineFilter = VoiceEngineFilter.ALL,
                         cloneNameInput = "",
                         lastCloneAnalysis = analysis,
+                        activeReferenceWavPath = refWav.absolutePath,
+                        activeReferenceLabel = "$customName (${refWav.name})",
                     )
                 }
             } catch (ce: CancellationException) {
@@ -266,7 +468,7 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // -------------------------------------------------------------------------
-    // VOICE GENERATION, PLAYBACK & WAV EXPORT
+    // MULTI-ENGINE UNCOMPRESSED VOICE SYNTHESIS, PLAYBACK & WAV EXPORT
     // -------------------------------------------------------------------------
 
     fun generateVoice() {
@@ -277,13 +479,26 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val voice = current.selectedVoice
+        // If user selected a local Kokoro or Piper voice whose pack isn't downloaded yet, kick off real download first!
+        if (voice.engine.requiresModelDownload && !current.isSelectedVoiceReadyLocally) {
+            val packId = voice.modelPackId
+            if (packId != null) {
+                _uiState.update { it.copy(showModelsDrawer = true, errorMessage = null) }
+                downloadModelPack(packId)
+                return
+            }
+        }
+
         stopPlayback()
         generateJob?.cancel()
         generateJob = viewModelScope.launch {
+            val engineLabel = voice.engine.shortLabel
             _uiState.update {
                 it.copy(
                     isGenerating = true,
-                    generationProgress = 0.04f,
+                    generationProgress = 0.05f,
+                    generationStatusLabel = "Synthesizing with $engineLabel (uncompressed PCM)...",
                     savedResult = null,
                     errorMessage = null,
                 )
@@ -291,26 +506,40 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val outWav = File(
                     getApplication<Application>().cacheDir,
-                    "voice_${current.selectedVoice.id}_${System.currentTimeMillis()}.wav",
+                    "voice_${voice.id}_${System.currentTimeMillis()}.wav",
                 )
+                val serverUrl = when (voice.engine) {
+                    VoiceEngineBackend.SELF_HOSTED_XTTS -> current.xttsServerUrl
+                    VoiceEngineBackend.SELF_HOSTED_CHATTERBOX -> current.chatterboxServerUrl
+                    else -> ""
+                }
+                val refFile = (voice.referenceWavPath ?: current.activeReferenceWavPath)
+                    ?.let { File(it) }
+                    ?.takeIf { it.exists() }
+
                 val output = VoiceStudioDspEngine.synthesizeVoiceToWav(
                     context = getApplication(),
                     script = script,
-                    profile = current.selectedVoice,
+                    profile = voice,
                     params = current.params,
                     outputWavFile = outWav,
+                    serverBaseUrl = serverUrl,
+                    serverReferenceWav = refFile,
                     onProgress = { p ->
                         _uiState.update { it.copy(generationProgress = p) }
                     },
                 )
-                // Clean previous cached wav
                 current.generatedWavFile?.takeIf { it != outWav }?.delete()
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
                         generationProgress = 1f,
+                        generationStatusLabel = "",
                         generatedWavFile = output.wavFile,
                         generatedDurationMs = output.durationMs,
+                        generatedSampleRateHz = output.sampleRate,
+                        generatedBitsPerSample = output.bitsPerSample,
+                        generatedEngineUsed = output.engineUsed,
                         generatedWaveform = output.waveformBars,
                         playbackProgress = 0f,
                     )
@@ -318,14 +547,15 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                 togglePlayback()
             } catch (ce: CancellationException) {
                 if (generateJob === kotlin.coroutines.coroutineContext[Job]) {
-                    _uiState.update { it.copy(isGenerating = false, generationProgress = 0f) }
+                    _uiState.update { it.copy(isGenerating = false, generationProgress = 0f, generationStatusLabel = "") }
                 }
                 throw ce
             } catch (t: Throwable) {
                 _uiState.update {
                     it.copy(
                         isGenerating = false,
-                        errorMessage = t.message ?: "Voice generation failed on this device.",
+                        generationStatusLabel = "",
+                        errorMessage = t.message ?: "Voice generation failed.",
                     )
                 }
             }
@@ -367,9 +597,71 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                     delay(45L)
                 }
             }
-        } catch (t: Throwable) {
-            stopPlayback()
-            _uiState.update { it.copy(errorMessage = t.message ?: "Unable to play generated audio.") }
+        } catch (_: Throwable) {
+            // Fallback for 24-bit WAV on devices where MediaPlayer only accepts 16-bit WAV:
+            // stream the exact uncompressed float PCM through Android AudioTrack!
+            playUncompressedViaAudioTrack(wavFile)
+        }
+    }
+
+    private fun playUncompressedViaAudioTrack(wavFile: File) {
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            try {
+                val decoded = withContext(Dispatchers.IO) {
+                    VoiceStudioDspEngine.readWavToMonoFloat(wavFile)
+                } ?: error("Unable to read uncompressed WAV for playback.")
+
+                val samples = decoded.samples
+                val sr = decoded.sampleRate
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sr,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_FLOAT,
+                ).coerceAtLeast(8192)
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                pcmAudioTrack = track
+                _uiState.update { it.copy(isPlaying = true, playbackProgress = 0f) }
+
+                withContext(Dispatchers.IO) {
+                    track.play()
+                    var offset = 0
+                    val chunkSize = 2048
+                    while (isActive && offset < samples.size && pcmAudioTrack === track) {
+                        val count = minOf(chunkSize, samples.size - offset)
+                        val written = track.write(samples, offset, count, AudioTrack.WRITE_BLOCKING)
+                        if (written <= 0) break
+                        offset += written
+                        _uiState.update {
+                            it.copy(playbackProgress = (offset.toFloat() / samples.size.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                }
+                stopPlayback()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                stopPlayback()
+                _uiState.update { it.copy(errorMessage = t.message ?: "Unable to play uncompressed WAV audio.") }
+            }
         }
     }
 
@@ -383,6 +675,15 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         mediaPlayer = null
+        pcmAudioTrack?.let { at ->
+            runCatching {
+                at.pause()
+                at.flush()
+                at.stop()
+                at.release()
+            }
+        }
+        pcmAudioTrack = null
         _uiState.update { it.copy(isPlaying = false, playbackProgress = 0f) }
     }
 
@@ -394,10 +695,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val safeVoice = MediaStoreSaver.sanitizeFileName(current.selectedVoice.name)
+                val bitSuffix = "${current.generatedBitsPerSample}bit"
                 val saved = MediaStoreSaver.saveFileToGallery(
                     context = getApplication(),
                     sourceFile = wavFile,
-                    displayName = "Clipper_${safeVoice}_${System.currentTimeMillis() % 100000}.wav",
+                    displayName = "Clipper_${safeVoice}_${bitSuffix}_${System.currentTimeMillis() % 100000}.wav",
                     mimeType = "audio/wav",
                     category = SaveCategory.AUDIO,
                 )
@@ -405,7 +707,7 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                _uiState.update { it.copy(errorMessage = t.message ?: "Failed to save WAV file.") }
+                _uiState.update { it.copy(errorMessage = t.message ?: "Failed to save uncompressed WAV file.") }
             }
         }
     }
@@ -415,8 +717,17 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         recordingJob?.cancel()
         timerJob?.cancel()
         generateJob?.cancel()
+        downloadJobs.values.forEach { it.cancel() }
+        downloadJobs.clear()
         stopPlayback()
+        NeuralTtsEngine.releaseCachedLocalTts()
         _uiState.value.generatedWavFile?.delete()
         super.onCleared()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "clipper_voice_studio_prefs"
+        private const val KEY_XTTS_URL = "xtts_server_url"
+        private const val KEY_CHATTERBOX_URL = "chatterbox_server_url"
     }
 }

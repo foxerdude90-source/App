@@ -67,6 +67,7 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = true
+      pickFirsts += listOf("**/libc++_shared.so", "**/libonnxruntime.so")
     }
   }
   dependenciesInfo {
@@ -143,6 +144,9 @@ dependencies {
   implementation(libs.youtubedl.ffmpeg)
   implementation(libs.ads.mobile.sdk)
   implementation(libs.user.messaging.platform)
+  implementation(libs.sherpa.onnx)
+  implementation(libs.commons.compress)
+  implementation(libs.tts.edge.java)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

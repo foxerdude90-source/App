@@ -550,4 +550,46 @@ class ExampleRobolectricTest {
         downloaderVm.selectFormat(com.example.core.media.AudioExportFormat.OPUS)
         assertEquals(com.example.core.media.AudioExportFormat.OPUS, downloaderVm.uiState.value.selectedFormat)
     }
+
+    @Test
+    fun neuralVoiceStudio_switchesEnginesShowsGithubModelsAndUncompressedOptions() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_voice").performClick()
+        composeTestRule.waitForIdle()
+
+        // Verify engine filters for Kokoro-82M, Piper VITS, Edge-TTS, and XTTS/Chatterbox
+        composeTestRule.onNodeWithTag("voice_engine_kokoro").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_card_kokoro_adam").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("voice_engine_piper").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_card_piper_ryan").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("voice_engine_edge").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_card_edge_andrew").assertIsDisplayed()
+
+        // Verify Open-Source GitHub Models Manager and Uncompressed 24-bit PCM controls
+        composeTestRule.onNodeWithTag("voice_lazy_column")
+            .performScrollToNode(hasTestTag("voice_bitdepth_24"))
+        composeTestRule.onNodeWithTag("voice_bitdepth_24").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_bitdepth_16").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("voice_pure_uncompressed_switch").assertIsDisplayed()
+
+        // Verify honest Self-Hosted XTTS-v2 & Chatterbox server configuration fields
+        composeTestRule.onNodeWithTag("voice_lazy_column")
+            .performScrollToNode(hasTestTag("voice_xtts_server_url_input"))
+        composeTestRule.onNodeWithTag("voice_xtts_server_url_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("voice_lazy_column")
+            .performScrollToNode(hasTestTag("voice_chatterbox_server_url_input"))
+        composeTestRule.onNodeWithTag("voice_chatterbox_server_url_input").assertIsDisplayed()
+    }
 }

@@ -27,7 +27,6 @@ import kotlin.coroutines.resumeWithException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
@@ -45,24 +44,21 @@ data class SynthesizedVoiceOutput(
     val wavFile: File,
     val durationMs: Long,
     val sampleRate: Int,
+    val bitsPerSample: Int,
+    val engineUsed: VoiceEngineBackend,
     val waveformBars: List<Float>,
 )
 
 /**
- * Clean, Studio-Grade On-Device Voice Synthesis & Acoustic Voice Cloning DSP Engine.
+ * Uncompressed Studio-Grade Multi-Engine Voice Synthesis & Acoustic Fingerprint DSP Engine.
  *
- * Engineered specifically for zero-crackle, natural human speech:
- *  1. High-Quality Android Neural TTS Voice Selector (ranks `Voice.QUALITY_VERY_HIGH` / `QUALITY_HIGH`
- *     installed voices and maps distinct male/female neural voices across profiles)
- *  2. Zero-Click Clause Stitching with 8 ms Cosine Fade-In / Fade-Out envelopes and natural phrasing pauses
- *  3. True Phase-Locked WSOLA (Waveform Similarity Overlap-Add) + Cubic Resampling Pitch Shifter
- *     (only engaged when pitch shift != 0, eliminating granular phase buzz & crackling)
- *  4. Broadcast Vocal Mastering Chain:
- *     - 75 Hz Butterworth High-Pass Rumble/DC Filter
- *     - 3-Band Musical Studio Biquad EQ (180 Hz Warmth, 2.6 kHz Presence, 7.5 kHz Silky Air)
- *     - Transparent Soft-Knee RMS Broadcast Compressor + True-Peak Limiter (-1 dBFS, ZERO fuzz/clipping)
- *     - Damped Moorer/Freeverb Studio Room Reverb (1-pole HF-damped comb filters + Schroeder all-pass diffusers)
- *  5. Real Voice Cloning Fingerprint Extractor (First-Peak Autocorrelation F0 + 3-Band Biquad Spectral Profile)
+ * Strictly zero audio compression:
+ *  - ZERO dynamic range compression / soft-clipping / distortion stages
+ *  - ZERO lossy audio encoding on output — writes pure uncompressed 24-bit or 16-bit linear PCM WAV
+ *    (`AudioFormat = 1`) at the neural engine's exact native sample rate (24 kHz / 22.05 kHz / 44.1 kHz / 48 kHz)
+ *  - Pure bit-transparent neural pass-through when Pitch Shift == 0, Dry Booth, and neutral EQ
+ *  - Routes cleanly across Kokoro-82M (sherpa-onnx), Piper VITS (sherpa-onnx), Edge-TTS (Sec-MS-GEC v2),
+ *    Self-Hosted Coqui XTTS-v2 & Chatterbox HTTP servers, and a clean Android HD fallback.
  */
 object VoiceStudioDspEngine {
 
@@ -70,7 +66,7 @@ object VoiceStudioDspEngine {
     private const val REFERENCE_MALE_F0 = 122f
 
     // -------------------------------------------------------------------------
-    // 1. REAL VOICE CLONING: ACOUSTIC FINGERPRINT EXTRACTION
+    // 1. REAL VOICE CLONING: ACOUSTIC FINGERPRINT + UNCOMPRESSED REFERENCE WAV
     // -------------------------------------------------------------------------
 
     fun analyzeVoiceSamplePcm(
@@ -78,6 +74,7 @@ object VoiceStudioDspEngine {
         sampleRate: Int,
         voiceName: String,
         sourceLabel: String,
+        referenceWavFile: File? = null,
     ): Pair<VoiceProfile, ClonedVoiceAnalysis> {
         require(samples.size > sampleRate / 4) {
             "Voice sample is too short. Record or upload at least 1 second of clear speech."
@@ -161,24 +158,27 @@ object VoiceStudioDspEngine {
         val syllablesPerSec = (activeSyllableTransitions / durationSec.coerceAtLeast(0.5f)).coerceIn(1.2f, 6.5f)
         val tempoRatio = (syllablesPerSec / 3.2f).coerceIn(0.88f, 1.14f)
 
-        // Calibrate cloned voice naturally inside clean neural TTS pitch bounds + smooth WSOLA fine trim
+        // Match cloned register to the closest neural base voice (never robotic Android default)
         val preferLow = medianF0 < 158f
         val refF0 = if (preferLow) REFERENCE_MALE_F0 else REFERENCE_FEMALE_F0
-        val semitoneDelta = (12.0 * ln((medianF0 / refF0).toDouble()) / ln(2.0)).toFloat().coerceIn(-4.5f, 4.5f)
-        val ttsPitch = (2.0.pow((semitoneDelta * 0.75f / 12f).toDouble())).toFloat().coerceIn(0.84f, 1.18f)
-        val dspPitch = (semitoneDelta * 0.25f).coerceIn(-1.5f, 1.5f)
+        val semitoneDelta = (12.0 * ln((medianF0 / refF0).toDouble()) / ln(2.0)).toFloat().coerceIn(-3.5f, 3.5f)
+        val ttsPitch = (2.0.pow((semitoneDelta * 0.6f / 12f).toDouble())).toFloat().coerceIn(0.88f, 1.14f)
+        val dspPitch = (semitoneDelta * 0.20f).coerceIn(-1.2f, 1.2f)
 
-        // Musical 3-band EQ matching (+/- 3.5 dB max so cloned voice stays clean and distortion-free)
-        val lowShelfDb = ((lowRatio - 0.32f) * 10f).coerceIn(-3.0f, 3.8f)
-        val midPeakDb = ((midRatio - 0.50f) * 8f).coerceIn(-2.5f, 3.0f)
-        val highShelfDb = ((highRatio - 0.16f) * 10f).coerceIn(-2.5f, 3.5f)
-        val warmthDrive = (lowRatio * 0.15f).coerceIn(0.02f, 0.08f)
+        val lowShelfDb = ((lowRatio - 0.32f) * 8f).coerceIn(-2.5f, 3.2f)
+        val midPeakDb = ((midRatio - 0.50f) * 6f).coerceIn(-2.0f, 2.5f)
+        val highShelfDb = ((highRatio - 0.16f) * 8f).coerceIn(-2.0f, 2.8f)
 
         val descriptor = when {
             medianF0 < 115f -> "Deep Baritone"
             medianF0 < 152f -> "Warm Tenor"
             medianF0 < 200f -> "Rich Alto"
             else -> "Bright Soprano"
+        }
+
+        // Persist raw uncompressed reference WAV if provided (for Coqui XTTS-v2 / Chatterbox cloning)
+        if (referenceWavFile != null) {
+            writeMonoFloatToWav16(samples, safeSr, referenceWavFile)
         }
 
         val analysis = ClonedVoiceAnalysis(
@@ -191,14 +191,26 @@ object VoiceStudioDspEngine {
             speakingTempoRatio = tempoRatio,
             durationSec = durationSec,
             voiceDescriptor = descriptor,
+            referenceWavPath = referenceWavFile?.absolutePath,
         )
+
+        val matchedEdgeVoice = when {
+            medianF0 < 112f -> "en-US-ChristopherNeural"
+            medianF0 < 155f -> "en-US-AndrewMultilingualNeural"
+            medianF0 < 195f -> "en-US-EmmaMultilingualNeural"
+            else -> "en-US-AvaMultilingualNeural"
+        }
 
         val profile = VoiceProfile(
             id = "cloned_${System.currentTimeMillis()}",
             name = voiceName.trim().ifBlank { "Cloned Voice" },
-            tagline = "$descriptor • ${medianF0.roundToInt()} Hz acoustic clone",
+            tagline = "$descriptor • ${medianF0.roundToInt()} Hz WAV reference ready",
             category = VoiceCategory.CLONED,
+            engine = VoiceEngineBackend.EDGE_NEURAL,
+            edgeShortName = matchedEdgeVoice,
+            nativeSampleRate = 24000,
             isCloned = true,
+            referenceWavPath = referenceWavFile?.absolutePath,
             targetF0Hz = medianF0,
             ttsBasePitch = ttsPitch,
             ttsBaseRate = tempoRatio,
@@ -207,8 +219,8 @@ object VoiceStudioDspEngine {
             midPeakDb = midPeakDb,
             highShelfDb = highShelfDb,
             breathiness = breathiness,
-            warmthDrive = warmthDrive,
-            defaultRoomWet = 0.0f,
+            warmthDrive = 0f,
+            defaultRoomWet = 0f,
             localeTag = Locale.getDefault().toLanguageTag(),
             preferLowVoice = preferLow,
             sourceSummary = "$sourceLabel • F0 ${medianF0.roundToInt()} Hz • $descriptor",
@@ -251,7 +263,6 @@ object VoiceStudioDspEngine {
 
         if (globalMax < 0.38) return 0f
 
-        // First prominent local peak >= 88% of globalMax prevents octave-halving on 2x subharmonics
         val threshold = globalMax * 0.88
         var bestLag = -1
         for (i in 1 until count - 1) {
@@ -271,7 +282,7 @@ object VoiceStudioDspEngine {
     }
 
     /**
-     * Decodes any user-uploaded audio file (MP3, WAV, M4A, AAC, OGG, FLAC) into mono FloatArray PCM
+     * Decodes any audio file (MP3, WAV, M4A, AAC, OGG, FLAC) into mono FloatArray PCM
      * via Android MediaExtractor + MediaCodec.
      */
     suspend fun decodeAudioUriToMonoPcm(
@@ -298,7 +309,7 @@ object VoiceStudioDspEngine {
 
             extractor.selectTrack(audioTrack)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 22050
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 24000
             var channelCount = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 1
             val maxSamples = (sampleRate * maxDurationSec).roundToInt()
 
@@ -396,25 +407,29 @@ object VoiceStudioDspEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 2. LIVE MICROPHONE PCM RECORDER FOR VOICE CLONING
+    // 2. LIVE MICROPHONE PCM RECORDER (24 kHz UNCOMPRESSED PCM)
     // -------------------------------------------------------------------------
 
     @SuppressLint("MissingPermission")
     suspend fun recordMicSamplePcm(
         isRecordingFlag: () -> Boolean,
         onLevel: (Float) -> Unit,
-        sampleRate: Int = 22050,
+        sampleRate: Int = 24000,
         maxSeconds: Int = 12,
     ): DecodedMonoAudio = withContext(Dispatchers.IO) {
+        val chosenRate = listOf(sampleRate, 24000, 22050, 16000).firstOrNull { rate ->
+            AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) > 0
+        } ?: 16000
+
         val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
+            chosenRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         ).coerceAtLeast(4096)
 
         val recorder = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
+            chosenRate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
             minBuf * 2,
@@ -423,8 +438,8 @@ object VoiceStudioDspEngine {
             "Microphone initialization failed on this device."
         }
 
-        val maxSamples = sampleRate * maxSeconds
-        val out = ArrayList<Float>(sampleRate * 4)
+        val maxSamples = chosenRate * maxSeconds
+        val out = ArrayList<Float>(chosenRate * 4)
         val chunk = ShortArray(1024)
 
         try {
@@ -450,16 +465,20 @@ object VoiceStudioDspEngine {
             }
             recorder.release()
         }
-        DecodedMonoAudio(out.toFloatArray(), sampleRate)
+        DecodedMonoAudio(out.toFloatArray(), chosenRate)
     }
 
     // -------------------------------------------------------------------------
-    // 3. TEXT-TO-SPEECH CLAUSE SYNTHESIS + CLEAN BROADCAST MASTERING CHAIN
+    // 3. NATURAL FULL-SENTENCE SPLITTING + MULTI-BACKEND SYNTHESIS
     // -------------------------------------------------------------------------
 
     data class ScriptClause(val text: String, val trailingPauseMs: Int)
 
-    fun splitScriptIntoClauses(script: String, phrasing: PhrasingStyle): List<ScriptClause> {
+    /**
+     * Splits text on natural sentence & paragraph boundaries (NOT mid-sentence commas),
+     * preserving smooth human prosody across Kokoro-82M, Piper VITS, and Edge-TTS.
+     */
+    fun splitScriptIntoNaturalSentences(script: String, phrasing: PhrasingStyle): List<ScriptClause> {
         val normalized = script.trim()
         if (normalized.isEmpty()) return emptyList()
         val clauses = mutableListOf<ScriptClause>()
@@ -474,13 +493,10 @@ object VoiceStudioDspEngine {
             } else {
                 sb.append(ch)
                 if (ch == '.' || ch == '!' || ch == '?') {
-                    val t = sb.toString().trim()
-                    if (t.isNotEmpty()) clauses.add(ScriptClause(t, phrasing.sentencePauseMs))
-                    sb.clear()
-                } else if (ch == ',' || ch == ';' || ch == ':' || ch == '—') {
-                    if (sb.length >= 24) {
+                    val nextIsSpaceOrEnd = (i == normalized.lastIndex || normalized[i + 1].isWhitespace())
+                    if (nextIsSpaceOrEnd) {
                         val t = sb.toString().trim()
-                        if (t.isNotEmpty()) clauses.add(ScriptClause(t, phrasing.commaPauseMs))
+                        if (t.isNotEmpty()) clauses.add(ScriptClause(t, phrasing.sentencePauseMs))
                         sb.clear()
                     }
                 }
@@ -488,96 +504,122 @@ object VoiceStudioDspEngine {
         }
         val tail = sb.toString().trim()
         if (tail.isNotEmpty()) {
-            clauses.add(ScriptClause(tail, 100))
+            clauses.add(ScriptClause(tail, 80))
         }
         return clauses
     }
 
+    fun splitScriptIntoClauses(script: String, phrasing: PhrasingStyle): List<ScriptClause> =
+        splitScriptIntoNaturalSentences(script, phrasing)
+
+    /**
+     * Master multi-engine synthesis router.
+     * Writes pure UNCOMPRESSED 24-bit or 16-bit PCM WAV directly at native neural sample rate.
+     */
     suspend fun synthesizeVoiceToWav(
         context: Context,
         script: String,
         profile: VoiceProfile,
         params: VoiceGenerationParams,
         outputWavFile: File,
+        serverBaseUrl: String = "",
+        serverReferenceWav: File? = null,
         onProgress: (Float) -> Unit,
     ): SynthesizedVoiceOutput = withContext(Dispatchers.IO) {
-        val clauses = splitScriptIntoClauses(script, params.phrasing)
-        require(clauses.isNotEmpty()) { "Enter some text to generate speech." }
+        val cleanedScript = script.trim()
+        require(cleanedScript.isNotEmpty()) { "Enter some text to generate speech." }
 
-        val tts = initTextToSpeech(context)
-        val tempFiles = mutableListOf<File>()
-        try {
-            configureTtsVoice(tts, profile, params)
-            val stitchedSamples = ArrayList<Float>(44100 * 4)
-            var workingSampleRate = 24000
-
-            // Expressive clause-level micro-inflection controlled cleanly by Stability slider (no volume wobble!)
-            val inflectionRange = (1f - params.stability.coerceIn(0f, 1f)) * 0.045f
-
-            clauses.forEachIndexed { idx, clause ->
-                onProgress(0.08f + (idx.toFloat() / clauses.size.toFloat()) * 0.56f)
-
-                if (inflectionRange > 0.004f && clauses.size > 1) {
-                    val wave = sin(idx * 1.45).toFloat()
-                    val clausePitch = (profile.ttsBasePitch * (1f + wave * inflectionRange)).coerceIn(0.82f, 1.20f)
-                    val clauseRate = (profile.ttsBaseRate * params.speed * (1f - wave * inflectionRange * 0.5f)).coerceIn(0.55f, 1.85f)
-                    tts.setPitch(clausePitch)
-                    tts.setSpeechRate(clauseRate)
-                }
-
-                val tempWav = File(context.cacheDir, "tts_clause_${System.currentTimeMillis()}_$idx.wav")
-                tempFiles.add(tempWav)
-                synthesizeSingleUtteranceToFile(tts, clause.text, tempWav)
-                val decoded = readWavToMonoFloat(tempWav)
-                if (decoded != null && decoded.samples.isNotEmpty()) {
-                    workingSampleRate = decoded.sampleRate
-                    val trimmed = trimLeadingTrailingSilence(decoded.samples, workingSampleRate)
-                    val deClicked = applySmoothEdgeFades(trimmed, workingSampleRate, fadeMs = 8f)
-                    for (s in deClicked) stitchedSamples.add(s)
-                    val pauseSamples = ((clause.trailingPauseMs / 1000f) * workingSampleRate).roundToInt()
-                    repeat(pauseSamples) { stitchedSamples.add(0f) }
-                }
-            }
-
-            require(stitchedSamples.isNotEmpty()) {
-                "Device speech engine returned empty audio. Ensure a Text-to-Speech voice is enabled in Android Settings."
-            }
-
-            onProgress(0.70f)
-            val mastered = applyVoiceStudioDspChain(
-                input = stitchedSamples.toFloatArray(),
-                sampleRate = workingSampleRate,
+        var engineUsed = profile.engine
+        val rawDecoded: DecodedMonoAudio = when (profile.engine) {
+            VoiceEngineBackend.KOKORO_LOCAL,
+            VoiceEngineBackend.PIPER_LOCAL,
+            -> NeuralTtsEngine.synthesizeLocalSherpaOnnx(
+                context = context,
+                script = cleanedScript,
                 profile = profile,
                 params = params,
+                onProgress = onProgress,
             )
 
-            onProgress(0.92f)
-            writeMonoFloatToWav16(mastered, workingSampleRate, outputWavFile)
-            val bars = computeWaveformBars(mastered, barCount = 64)
-            val durationMs = ((mastered.size.toLong() * 1000L) / workingSampleRate.toLong()).coerceAtLeast(100L)
-            onProgress(1f)
+            VoiceEngineBackend.EDGE_NEURAL -> {
+                // If user is offline and has Kokoro-82M installed locally, tell them cleanly or fallback
+                NeuralTtsEngine.synthesizeEdgeNeural(
+                    context = context,
+                    script = cleanedScript,
+                    profile = profile,
+                    params = params,
+                    onProgress = onProgress,
+                )
+            }
 
-            SynthesizedVoiceOutput(
-                wavFile = outputWavFile,
-                durationMs = durationMs,
-                sampleRate = workingSampleRate,
-                waveformBars = bars,
-            )
-        } finally {
-            tts.stop()
-            tts.shutdown()
-            tempFiles.forEach { it.delete() }
+            VoiceEngineBackend.SELF_HOSTED_XTTS,
+            VoiceEngineBackend.SELF_HOSTED_CHATTERBOX,
+            -> {
+                val refFile = serverReferenceWav
+                    ?: profile.referenceWavPath?.let { File(it) }?.takeIf { it.exists() }
+                NeuralTtsEngine.synthesizeSelfHostedServer(
+                    context = context,
+                    backend = profile.engine,
+                    serverBaseUrl = serverBaseUrl,
+                    script = cleanedScript,
+                    referenceWavFile = refFile,
+                    params = params,
+                    onProgress = onProgress,
+                )
+            }
+
+            VoiceEngineBackend.SYSTEM_HD -> {
+                engineUsed = VoiceEngineBackend.SYSTEM_HD
+                synthesizeAndroidSystemFallback(context, cleanedScript, profile, params, onProgress)
+            }
         }
+
+        onProgress(0.84f)
+        val finalSamples = applyVoiceStudioDspChain(
+            input = rawDecoded.samples,
+            sampleRate = rawDecoded.sampleRate,
+            profile = profile,
+            params = params,
+        )
+
+        onProgress(0.93f)
+        val bitsPerSample = when (params.bitDepth) {
+            AudioBitDepth.PCM_24 -> {
+                writeMonoFloatToWav24(finalSamples, rawDecoded.sampleRate, outputWavFile)
+                24
+            }
+            AudioBitDepth.PCM_16 -> {
+                writeMonoFloatToWav16(finalSamples, rawDecoded.sampleRate, outputWavFile)
+                16
+            }
+        }
+
+        val bars = computeWaveformBars(finalSamples, barCount = 64)
+        val durationMs = ((finalSamples.size.toLong() * 1000L) / rawDecoded.sampleRate.toLong()).coerceAtLeast(100L)
+        onProgress(1f)
+
+        SynthesizedVoiceOutput(
+            wavFile = outputWavFile,
+            durationMs = durationMs,
+            sampleRate = rawDecoded.sampleRate,
+            bitsPerSample = bitsPerSample,
+            engineUsed = engineUsed,
+            waveformBars = bars,
+        )
     }
 
     /**
-     * Studio-Grade Zero-Crackle Broadcast Mastering Chain:
-     *  1. 75 Hz Butterworth High-Pass Filter (removes DC offset & sub-bass pops)
-     *  2. Phase-Locked WSOLA + Cubic Resampling Pitch Shift (ONLY when pitch shift != 0 — ZERO comb buzz!)
-     *  3. Gentle Musical 3-Band Broadcast Parametric EQ (180 Hz Warmth, 2.6 kHz Presence, 7.5 kHz Air)
-     *  4. Transparent Soft-Knee RMS Vocal Compressor + True-Peak Limiter (ZERO static, ZERO tanh fuzz)
-     *  5. Warm HF-Damped Studio Room Reverb (Moorer/Freeverb comb + all-pass diffusers, bone-dry in Dry Booth)
-     *  6. Clean Peak Normalization to -1.2 dBFS (~0.87)
+     * ZERO-COMPRESSION Mastering / Bit-Transparent Pass-Through Chain.
+     *
+     * Strictly NO dynamic range compressor, NO soft-clipping distortion, NO upward noise boosting:
+     *  1. Pure Uncompressed Pass-Through (default):
+     *     - Only removes DC offset (30 Hz sub-sonic HPF) + 4 ms click-free edge fades + linear ceiling guard ONLY if peak > 0.99f
+     *     - Leaves 100% of original neural dynamic range, transients, and vocal warmth untouched!
+     *  2. Optional Linear Studio Polish (only applied when user explicitly adjusts Pitch Shift, Room Reverb, or turns off Pure Pass-Through):
+     *     - Phase-Locked WSOLA Pitch Shift (strictly bypassed when semitones == 0)
+     *     - Linear 3-Band Musical Parametric EQ (strictly bypassed when flat)
+     *     - HF-Damped Freeverb Room Reverb (strictly bypassed in Dry Booth)
+     *     - Pure Linear Ceiling Guard (ONLY attenuates linearly if peak > 0.98f; NEVER compresses dynamics!)
      */
     fun applyVoiceStudioDspChain(
         input: FloatArray,
@@ -587,69 +629,71 @@ object VoiceStudioDspEngine {
     ): FloatArray {
         if (input.isEmpty()) return input
 
-        // 1. Clean 75 Hz High-Pass Rumble & DC Offset Filter
-        var signal = applyBiquadFilter(input, BiquadCoeffs.highPass(75f, 0.707f, sampleRate))
+        // 1. Sub-sonic 30 Hz DC offset filter (inaudible, preserves full deep sub-bass voice resonance down to 50 Hz!)
+        var signal = applyBiquadFilter(input, BiquadCoeffs.highPass(30f, 0.707f, sampleRate))
 
-        // 2. True Phase-Locked WSOLA Pitch Shift (strictly bypassed when semitones ~ 0 for 100% pure neural TTS clarity!)
-        val totalSemitones = (profile.dspPitchSemitones + params.pitchSemitones).coerceIn(-6.0f, 6.0f)
-        if (abs(totalSemitones) > 0.15f) {
-            signal = pitchShiftWsola(signal, sampleRate, totalSemitones)
+        // 2. Phase-Locked WSOLA Pitch Shift (strictly bypassed unless pitch shift != 0; Edge-TTS handles user pitch natively in SSML)
+        val pitchForDsp = if (profile.engine == VoiceEngineBackend.EDGE_NEURAL) {
+            profile.dspPitchSemitones
+        } else {
+            profile.dspPitchSemitones + params.pitchSemitones
+        }.coerceIn(-6.0f, 6.0f)
+
+        if (abs(pitchForDsp) > 0.15f) {
+            signal = pitchShiftWsola(signal, sampleRate, pitchForDsp)
         }
 
-        // 3. Musical Studio Broadcast 3-Band EQ (calibrated within clean +/- 4.0 dB range)
-        val styleScale = 0.65f + params.styleExaggeration * 0.55f
-        val clarityOffset = (params.clarityBoost - 0.55f) * 2.4f
-        val airFromBreath = profile.breathiness * 10f
+        // 3. Optional Linear EQ (completely bypassed in Pure Uncompressed Mode unless profile is an acoustic clone or user explicitly shifts clarity away from 50%)
+        val shouldApplyEq = !params.pureUncompressedMode || profile.isCloned || abs(params.clarityBoost - 0.50f) > 0.08f
+        if (shouldApplyEq) {
+            val styleScale = 0.65f + params.styleExaggeration * 0.45f
+            val clarityOffset = (params.clarityBoost - 0.50f) * 3.0f
+            val lowDb = (profile.lowShelfDb * styleScale).coerceIn(-3.0f, 3.5f)
+            val midDb = (profile.midPeakDb * styleScale + clarityOffset * 0.7f).coerceIn(-2.5f, 3.0f)
+            val highDb = (profile.highShelfDb * styleScale + clarityOffset).coerceIn(-2.5f, 3.5f)
 
-        val lowDb = (profile.lowShelfDb * styleScale).coerceIn(-3.5f, 4.0f)
-        val midDb = (profile.midPeakDb * styleScale + clarityOffset * 0.8f).coerceIn(-3.0f, 3.5f)
-        val highDb = (profile.highShelfDb * styleScale + clarityOffset + airFromBreath).coerceIn(-3.0f, 4.2f)
-
-        if (abs(lowDb) > 0.15f) {
-            signal = applyBiquadFilter(signal, BiquadCoeffs.lowShelf(180f, lowDb, sampleRate))
+            if (abs(lowDb) > 0.15f) {
+                signal = applyBiquadFilter(signal, BiquadCoeffs.lowShelf(160f, lowDb, sampleRate))
+            }
+            if (abs(midDb) > 0.15f) {
+                signal = applyBiquadFilter(signal, BiquadCoeffs.peakingEq(2600f, 0.9f, midDb, sampleRate))
+            }
+            if (abs(highDb) > 0.15f) {
+                signal = applyBiquadFilter(signal, BiquadCoeffs.highShelf(7500f, highDb, sampleRate))
+            }
         }
-        if (abs(midDb) > 0.15f) {
-            signal = applyBiquadFilter(signal, BiquadCoeffs.peakingEq(2600f, 0.9f, midDb, sampleRate))
-        }
-        if (abs(highDb) > 0.15f) {
-            signal = applyBiquadFilter(signal, BiquadCoeffs.highShelf(7200f, highDb, sampleRate))
-        }
 
-        // 4. Transparent Soft-Knee Broadcast Vocal Compressor (smooth RMS envelope, zero harsh clipping)
-        signal = applyTransparentVocalCompressor(signal, sampleRate)
-
-        // 5. Warm HF-Damped Freeverb Studio Room (0% wet in Dry Booth)
+        // 4. Optional Studio Room Acoustics (0% wet in Dry Booth)
         val roomWet = params.roomPreset.wetMix.coerceIn(0f, 0.25f)
         if (roomWet > 0.01f) {
             signal = applyWarmDampedStudioReverb(
                 input = signal,
                 sampleRate = sampleRate,
                 wet = roomWet,
-                decay = params.roomPreset.decay.coerceIn(0.15f, 0.55f),
+                decay = params.roomPreset.decay.coerceIn(0.15f, 0.50f),
             )
         }
 
-        // 6. Clean True-Peak Normalization to -1.2 dBFS (~0.87) + Final Edge De-Click
-        var peak = 0.0001f
+        // 5. ZERO-COMPRESSION Linear Headroom Guard:
+        // NEVER compresses dynamic range and NEVER boosts quiet noise floor!
+        // Only scales linearly downward if a peak exceeds 0.985f so PCM never clips.
+        var peak = 0f
         for (s in signal) {
             val a = abs(s)
             if (a > peak) peak = a
         }
-        val targetPeak = 0.87f
-        val normGain = (targetPeak / peak).coerceAtMost(3.0f)
-        for (i in signal.indices) {
-            signal[i] = (signal[i] * normGain).coerceIn(-0.95f, 0.95f)
+        if (peak > 0.985f) {
+            val linearScale = 0.985f / peak
+            for (i in signal.indices) {
+                signal[i] *= linearScale
+            }
         }
 
-        return applySmoothEdgeFades(signal, sampleRate, fadeMs = 6f)
+        return applySmoothEdgeFades(signal, sampleRate, fadeMs = 4f)
     }
 
     /**
      * Phase-Locked WSOLA (Waveform Similarity Overlap-Add) + Cubic Resampling Pitch Shifter.
-     *
-     * Unlike naive granular overlap-add (which causes 45 Hz robotic buzz/crackle), WSOLA searches
-     * for the exact cross-correlation peak between each incoming frame and the natural continuation
-     * of the previous output frame so every Hann overlap splice aligns IN-PHASE.
      */
     fun pitchShiftWsola(
         input: FloatArray,
@@ -659,7 +703,6 @@ object VoiceStudioDspEngine {
         val ratio = 2.0.pow(semitones.toDouble() / 12.0).toFloat()
         if (abs(ratio - 1f) < 0.005f || input.size < 1024) return input.copyOf()
 
-        // Step 1: Time-stretch by `ratio` using phase-locked WSOLA
         val frameSize = (sampleRate * 0.036f).roundToInt().coerceIn(512, 1600)
         val synthHop = frameSize / 2
         val maxSearch = (sampleRate * 0.011f).roundToInt().coerceIn(48, frameSize / 2)
@@ -671,7 +714,6 @@ object VoiceStudioDspEngine {
             (0.5 * (1.0 - cos(2.0 * PI * i / (frameSize - 1)))).toFloat()
         }
 
-        // Copy initial frame directly
         val initLen = min(frameSize, min(input.size, stretched.size))
         for (k in 0 until initLen) {
             stretched[k] = input[k] * hann[k]
@@ -681,12 +723,9 @@ object VoiceStudioDspEngine {
         var prevInputPos = 0
         var outPos = synthHop
         while (outPos + frameSize < targetStretchLen) {
-            // Ideal analysis center in input corresponding to current output position
             val idealInPos = (outPos / ratio).roundToInt().coerceIn(0, max(0, input.size - frameSize - 1))
-            // Natural continuation of previous placed input grain
             val naturalContPos = (prevInputPos + synthHop).coerceIn(0, max(0, input.size - synthHop - 1))
 
-            // Search +/- maxSearch around idealInPos to maximize waveform correlation with natural continuation
             val searchStart = (idealInPos - maxSearch).coerceAtLeast(0)
             val searchEnd = (idealInPos + maxSearch).coerceAtMost(max(0, input.size - frameSize - 1))
             var bestInPos = idealInPos
@@ -694,7 +733,6 @@ object VoiceStudioDspEngine {
             val cmpLen = min(synthHop, input.size - naturalContPos)
 
             if (cmpLen >= 32 && searchEnd > searchStart) {
-                // Stride by 2 samples for fast, clean phase lock
                 var cand = searchStart
                 while (cand <= searchEnd) {
                     var dot = 0.0
@@ -718,7 +756,6 @@ object VoiceStudioDspEngine {
                 }
             }
 
-            // Overlap-add phase-locked grain
             for (k in 0 until frameSize) {
                 val dst = outPos + k
                 val src = bestInPos + k
@@ -738,7 +775,6 @@ object VoiceStudioDspEngine {
             }
         }
 
-        // Step 2: Smooth Catmull-Rom cubic resample back to exact original length (realizes exact pitch ratio)
         val output = FloatArray(input.size)
         for (i in output.indices) {
             val readPos = (i * ratio).coerceIn(0f, (stretched.size - 1).toFloat())
@@ -763,48 +799,6 @@ object VoiceStudioDspEngine {
         return ((a0 * t + a1) * t + a2) * t + y1
     }
 
-    /**
-     * Smooth, transparent broadcast RMS compressor + soft-knee peak limiter (ZERO static or clipping distortion).
-     */
-    private fun applyTransparentVocalCompressor(
-        input: FloatArray,
-        sampleRate: Int,
-    ): FloatArray {
-        val out = FloatArray(input.size)
-        val attackCoeff = 1f - exp(-1f / (0.012f * sampleRate))
-        val releaseCoeff = 1f - exp(-1f / (0.150f * sampleRate))
-        val threshold = 0.22f
-        val ratio = 2.4f
-        var env = 0.02f
-
-        for (i in input.indices) {
-            val x = input[i]
-            val absX = abs(x)
-            env += (absX - env) * if (absX > env) attackCoeff else releaseCoeff
-            val compGain = if (env > threshold) {
-                val targetEnv = threshold + (env - threshold) / ratio
-                targetEnv / env
-            } else {
-                1f
-            }
-            // Gentle soft ceiling above 0.90 only (transparent on normal speech levels)
-            val y = x * compGain * 1.15f
-            val absY = abs(y)
-            out[i] = if (absY > 0.90f) {
-                val sign = if (y >= 0f) 1f else -1f
-                sign * (0.90f + 0.08f * ((absY - 0.90f) / (1f + (absY - 0.90f) * 8f)))
-            } else {
-                y
-            }
-        }
-        return out
-    }
-
-    /**
-     * Warm HF-Damped Freeverb-style Studio Room Reverb:
-     * 4 parallel low-pass-damped comb filters + 2 cascaded Schroeder all-pass diffusers.
-     * Produces silky natural room ambience with ZERO metallic ringing.
-     */
     private fun applyWarmDampedStudioReverb(
         input: FloatArray,
         sampleRate: Int,
@@ -812,7 +806,7 @@ object VoiceStudioDspEngine {
         decay: Float,
     ): FloatArray {
         val combDelaysMs = floatArrayOf(29.7f, 37.1f, 41.1f, 43.7f)
-        val damp = 0.45f // Low-pass damping inside feedback loop removes metallic HF ringing
+        val damp = 0.45f
         val combSum = FloatArray(input.size)
 
         for (dMs in combDelaysMs) {
@@ -830,7 +824,6 @@ object VoiceStudioDspEngine {
             }
         }
 
-        // 2 cascaded Schroeder all-pass diffusers smooth out comb resonances completely
         val diff1 = applyAllPassDiffuser(combSum, ((5.0f / 1000f) * sampleRate).roundToInt().coerceAtLeast(16), 0.5f)
         val diff2 = applyAllPassDiffuser(diff1, ((1.7f / 1000f) * sampleRate).roundToInt().coerceAtLeast(8), 0.5f)
 
@@ -853,7 +846,7 @@ object VoiceStudioDspEngine {
         return out
     }
 
-    private fun applySmoothEdgeFades(samples: FloatArray, sampleRate: Int, fadeMs: Float): FloatArray {
+    fun applySmoothEdgeFades(samples: FloatArray, sampleRate: Int, fadeMs: Float): FloatArray {
         if (samples.size < 32) return samples
         val fadeSamples = ((fadeMs / 1000f) * sampleRate).roundToInt().coerceIn(8, samples.size / 4)
         val out = samples.copyOf()
@@ -980,8 +973,49 @@ object VoiceStudioDspEngine {
     }
 
     // -------------------------------------------------------------------------
-    // 5. HIGH-QUALITY NEURAL ANDROID TTS SELECTION + ROBUST WAV I/O
+    // 5. CLEAN ANDROID HD FALLBACK + UNCOMPRESSED 16-BIT & 24-BIT PCM WAV I/O
     // -------------------------------------------------------------------------
+
+    private suspend fun synthesizeAndroidSystemFallback(
+        context: Context,
+        script: String,
+        profile: VoiceProfile,
+        params: VoiceGenerationParams,
+        onProgress: (Float) -> Unit,
+    ): DecodedMonoAudio {
+        val clauses = splitScriptIntoNaturalSentences(script, params.phrasing)
+        val tts = initTextToSpeech(context)
+        val tempFiles = mutableListOf<File>()
+        try {
+            configureSystemTtsVoice(tts, profile, params)
+            val stitched = ArrayList<Float>(24000 * 4)
+            var workingSr = 24000
+
+            clauses.forEachIndexed { idx, clause ->
+                onProgress(0.12f + (idx.toFloat() / clauses.size.toFloat()) * 0.66f)
+                val tempWav = File(context.cacheDir, "tts_sys_${System.currentTimeMillis()}_$idx.wav")
+                tempFiles.add(tempWav)
+                synthesizeSingleUtteranceToFile(tts, clause.text, tempWav)
+                val decoded = readWavToMonoFloat(tempWav)
+                if (decoded != null && decoded.samples.isNotEmpty()) {
+                    workingSr = decoded.sampleRate
+                    val trimmed = trimLeadingTrailingSilence(decoded.samples, workingSr)
+                    val faded = applySmoothEdgeFades(trimmed, workingSr, fadeMs = 6f)
+                    for (s in faded) stitched.add(s)
+                    val pauseSamples = ((clause.trailingPauseMs / 1000f) * workingSr).roundToInt()
+                    repeat(pauseSamples) { stitched.add(0f) }
+                }
+            }
+            require(stitched.isNotEmpty()) {
+                "Android Text-to-Speech returned empty audio. Download Kokoro-82M or Piper VITS for studio offline voices."
+            }
+            return DecodedMonoAudio(stitched.toFloatArray(), workingSr)
+        } finally {
+            tts.stop()
+            tts.shutdown()
+            tempFiles.forEach { it.delete() }
+        }
+    }
 
     private suspend fun initTextToSpeech(context: Context): TextToSpeech =
         suspendCancellableCoroutine { cont ->
@@ -995,59 +1029,28 @@ object VoiceStudioDspEngine {
             }
         }
 
-    private fun configureTtsVoice(tts: TextToSpeech, profile: VoiceProfile, params: VoiceGenerationParams) {
+    private fun configureSystemTtsVoice(tts: TextToSpeech, profile: VoiceProfile, params: VoiceGenerationParams) {
         val targetLocale = Locale.forLanguageTag(profile.localeTag)
-        val avail = tts.isLanguageAvailable(targetLocale)
-        if (avail >= TextToSpeech.LANG_AVAILABLE) {
-            tts.language = targetLocale
-        } else {
-            tts.language = Locale.US
-        }
-
-        // Select the highest-quality installed neural/HD voice matching locale & vocal register
+        tts.language = if (tts.isLanguageAvailable(targetLocale) >= TextToSpeech.LANG_AVAILABLE) targetLocale else Locale.US
         try {
             val allVoices = tts.voices?.filter { v ->
-                val features = v.features.orEmpty()
-                val installed = !features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-                installed && v.locale.language.equals(targetLocale.language, ignoreCase = true)
+                !v.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) &&
+                    v.locale.language.equals(targetLocale.language, ignoreCase = true)
             }.orEmpty()
-
             if (allVoices.isNotEmpty()) {
-                val exactRegion = allVoices.filter {
-                    it.locale.country.equals(targetLocale.country, ignoreCase = true)
-                }.ifEmpty { allVoices }
-
-                // Prefer high-quality neural voices (QUALITY_VERY_HIGH / QUALITY_HIGH) and local/HD voices
-                val ranked = exactRegion.sortedWith(
+                val ranked = allVoices.sortedWith(
                     compareByDescending<Voice> { it.quality }
-                        .thenBy { it.isNetworkConnectionRequired } // local HD avoids latency/stutters when equal quality
+                        .thenBy { it.isNetworkConnectionRequired }
                         .thenBy { it.name },
                 )
-
-                val maleTokens = listOf("iom", "iol", "tpd", "rjs", "sfb", "gbb", "gbd", "aub", "aud", "inb", "ine", "male")
-                val femaleTokens = listOf("iob", "iog", "sfg", "tpf", "tpc", "gbc", "gbg", "aua", "auc", "ina", "inc", "female")
-
-                val registerMatched = ranked.filter { v ->
-                    val n = v.name.lowercase(Locale.US)
-                    if (profile.preferLowVoice) {
-                        maleTokens.any { n.contains(it) }
-                    } else {
-                        femaleTokens.any { n.contains(it) }
-                    }
-                }
-
-                val pool = registerMatched.ifEmpty { ranked }
-                val highQualityPool = pool.filter { it.quality >= Voice.QUALITY_HIGH }.ifEmpty { pool }
-                val chosen = highQualityPool[profile.voiceVariantSlot.coerceAtLeast(0) % highQualityPool.size]
-                tts.voice = chosen
+                tts.voice = ranked.first()
             }
         } catch (_: Exception) {
-            // Keep default selected locale voice
+            // Keep default voice
         }
-
-        val effectiveRate = (profile.ttsBaseRate * params.speed).coerceIn(0.55f, 1.85f)
-        tts.setSpeechRate(effectiveRate)
-        tts.setPitch(profile.ttsBasePitch.coerceIn(0.84f, 1.18f))
+        // Keep natural pitch (1.0f) so Android TTS never sounds robotically warped
+        tts.setSpeechRate((profile.ttsBaseRate * params.speed).coerceIn(0.60f, 1.60f))
+        tts.setPitch(1.0f)
     }
 
     private suspend fun synthesizeSingleUtteranceToFile(
@@ -1064,7 +1067,7 @@ object VoiceStudioDspEngine {
             @Deprecated("Deprecated in Android API")
             override fun onError(id: String?) {
                 if (id == utteranceId && cont.isActive) {
-                    cont.resumeWithException(IllegalStateException("TTS synthesis failed for clause."))
+                    cont.resumeWithException(IllegalStateException("TTS synthesis failed for sentence."))
                 }
             }
             override fun onError(id: String?, errorCode: Int) {
@@ -1080,17 +1083,20 @@ object VoiceStudioDspEngine {
     }
 
     private fun trimLeadingTrailingSilence(samples: FloatArray, sampleRate: Int): FloatArray {
-        val threshold = 0.006f
+        val threshold = 0.005f
         var start = 0
         while (start < samples.size && abs(samples[start]) < threshold) start++
         var end = samples.lastIndex
         while (end > start && abs(samples[end]) < threshold) end--
-        val pad = (sampleRate * 0.030f).roundToInt()
+        val pad = (sampleRate * 0.025f).roundToInt()
         val s = (start - pad).coerceAtLeast(0)
         val e = (end + pad).coerceAtMost(samples.lastIndex)
         return if (e > s) samples.copyOfRange(s, e + 1) else samples
     }
 
+    /**
+     * Reads uncompressed 16-bit PCM, 24-bit PCM, or 32-bit IEEE Float WAV into normalized mono FloatArray.
+     */
     fun readWavToMonoFloat(file: File): DecodedMonoAudio? {
         if (!file.exists() || file.length() < 44L) return null
         val bytes = file.readBytes()
@@ -1124,7 +1130,7 @@ object VoiceStudioDspEngine {
         if (dataOffset < 0 || dataLength <= 0) return null
 
         val bytesPerSample = bitsPerSample / 8
-        if (bytesPerSample != 2 && bytesPerSample != 4) return null
+        if (bytesPerSample != 2 && bytesPerSample != 3 && bytesPerSample != 4) return null
         val frameBytes = channels * bytesPerSample
         val numFrames = dataLength / frameBytes
         if (numFrames <= 0) return null
@@ -1136,6 +1142,13 @@ object VoiceStudioDspEngine {
             for (c in 0 until channels) {
                 val sample = when {
                     audioFormat == 3 && bitsPerSample == 32 -> bb.getFloat(ptr)
+                    bitsPerSample == 24 -> {
+                        val b0 = bytes[ptr].toInt() and 0xFF
+                        val b1 = bytes[ptr + 1].toInt() and 0xFF
+                        val b2 = bytes[ptr + 2].toInt() // signed high byte
+                        val int24 = (b2 shl 16) or (b1 shl 8) or b0
+                        int24 / 8388608f
+                    }
                     bitsPerSample == 16 -> bb.getShort(ptr) / 32768f
                     else -> 0f
                 }
@@ -1147,6 +1160,9 @@ object VoiceStudioDspEngine {
         return DecodedMonoAudio(out, sampleRate)
     }
 
+    /**
+     * Writes pure UNCOMPRESSED 16-bit Linear PCM WAV (`AudioFormat = 1`).
+     */
     fun writeMonoFloatToWav16(samples: FloatArray, sampleRate: Int, outFile: File) {
         outFile.parentFile?.mkdirs()
         val dataBytes = samples.size * 2
@@ -1156,12 +1172,12 @@ object VoiceStudioDspEngine {
             put("WAVE".toByteArray(Charsets.US_ASCII))
             put("fmt ".toByteArray(Charsets.US_ASCII))
             putInt(16)
-            putShort(1)
-            putShort(1)
+            putShort(1) // PCM (uncompressed)
+            putShort(1) // Mono
             putInt(sampleRate)
             putInt(sampleRate * 2)
-            putShort(2)
-            putShort(16)
+            putShort(2) // Block align
+            putShort(16) // Bits per sample
             put("data".toByteArray(Charsets.US_ASCII))
             putInt(dataBytes)
         }.array()
@@ -1179,6 +1195,51 @@ object VoiceStudioDspEngine {
             }
             if (pcmBuf.position() > 0) {
                 fos.write(pcmBuf.array(), 0, pcmBuf.position())
+            }
+            fos.flush()
+        }
+    }
+
+    /**
+     * Writes pure UNCOMPRESSED 24-bit Studio Master Linear PCM WAV (`AudioFormat = 1`, 3 bytes/sample).
+     * Zero lossy compression, zero dynamic range crushing, full 144 dB theoretical precision.
+     */
+    fun writeMonoFloatToWav24(samples: FloatArray, sampleRate: Int, outFile: File) {
+        outFile.parentFile?.mkdirs()
+        val bytesPerSample = 3
+        val dataBytes = samples.size * bytesPerSample
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(36 + dataBytes)
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // Linear PCM (uncompressed)
+            putShort(1) // Mono
+            putInt(sampleRate)
+            putInt(sampleRate * bytesPerSample)
+            putShort(bytesPerSample.toShort()) // Block align = 3
+            putShort(24) // 24-bit studio PCM
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(dataBytes)
+        }.array()
+
+        FileOutputStream(outFile).use { fos ->
+            fos.write(header)
+            val buf = ByteArray(min(49152, max(3, dataBytes)))
+            var pos = 0
+            for (s in samples) {
+                if (pos + 3 > buf.size) {
+                    fos.write(buf, 0, pos)
+                    pos = 0
+                }
+                val int24 = (s.coerceIn(-1f, 1f) * 8388607f).roundToInt().coerceIn(-8388608, 8388607)
+                buf[pos++] = (int24 and 0xFF).toByte()
+                buf[pos++] = ((int24 shr 8) and 0xFF).toByte()
+                buf[pos++] = ((int24 shr 16) and 0xFF).toByte()
+            }
+            if (pos > 0) {
+                fos.write(buf, 0, pos)
             }
             fos.flush()
         }

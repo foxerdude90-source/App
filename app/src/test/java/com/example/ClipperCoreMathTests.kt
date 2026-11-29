@@ -291,8 +291,14 @@ class ClipperCoreMathTests {
     }
 
     @Test
-    fun voiceStudio_catalogHas16VoicesAndPitchTrackerDetectsSineF0() {
-        assertEquals(16, com.example.core.voice.VoicePresetCatalog.builtInVoices.size)
+    fun voiceStudio_catalogCoversAllFiveNeuralEnginesAndPitchTrackerDetectsSineF0() {
+        val voices = com.example.core.voice.VoicePresetCatalog.builtInVoices
+        assertTrue(voices.size >= 24)
+        assertTrue(voices.any { it.engine == com.example.core.voice.VoiceEngineBackend.KOKORO_LOCAL })
+        assertTrue(voices.any { it.engine == com.example.core.voice.VoiceEngineBackend.PIPER_LOCAL })
+        assertTrue(voices.any { it.engine == com.example.core.voice.VoiceEngineBackend.EDGE_NEURAL })
+        assertTrue(voices.any { it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_XTTS })
+        assertTrue(voices.any { it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_CHATTERBOX })
 
         val sr = 22050
         val targetHz = 140.0
@@ -1241,5 +1247,76 @@ class ClipperCoreMathTests {
             resolution = com.example.core.image.RatioOutputResolution.UHD_4K,
         )
         assertEquals(3072 to 3840, uhdUpscaled)
+    }
+
+    @Test
+    fun voiceStudio_uncompressed24BitWavAndZeroDynamicCompressionAreExact() {
+        val sr = 24000
+        // Quiet half (0.15 amp) + loud half (0.75 amp) -> exact 5.0x dynamic range ratio
+        val input = FloatArray(sr * 2) { i ->
+            val amp = if (i < sr) 0.15 else 0.75
+            (amp * kotlin.math.sin(2.0 * kotlin.math.PI * 220.0 * i / sr)).toFloat()
+        }
+        val voice = com.example.core.voice.VoicePresetCatalog.builtInVoices.first()
+        val out = com.example.core.voice.VoiceStudioDspEngine.applyVoiceStudioDspChain(
+            input = input,
+            sampleRate = sr,
+            profile = voice,
+            params = com.example.core.voice.VoiceGenerationParams(pureUncompressedMode = true),
+        )
+
+        // Verify ZERO dynamic range compression: quiet/loud RMS ratio must remain ~5.0x
+        val quietRms = kotlin.math.sqrt((sr / 4 until (sr * 3) / 4).map { out[it] * out[it] }.average())
+        val loudRms = kotlin.math.sqrt((sr + sr / 4 until sr + (sr * 3) / 4).map { out[it] * out[it] }.average())
+        val ratio = loudRms / quietRms
+        assertEquals(5.0, ratio, 0.15)
+
+        // Verify 24-bit PCM WAV writes AudioFormat=1, bitsPerSample=24, exact 24000 Hz, and round-trips losslessly
+        val tmpWav24 = java.io.File.createTempFile("clipper_24bit_", ".wav")
+        try {
+            com.example.core.voice.VoiceStudioDspEngine.writeMonoFloatToWav24(out, sr, tmpWav24)
+            val raw = tmpWav24.readBytes()
+            val bb = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            assertEquals("RIFF", String(raw, 0, 4, Charsets.US_ASCII))
+            assertEquals("WAVE", String(raw, 8, 4, Charsets.US_ASCII))
+            assertEquals(1, bb.getShort(20).toInt()) // Uncompressed linear PCM
+            assertEquals(sr, bb.getInt(24))
+            assertEquals(24, bb.getShort(34).toInt())
+            assertEquals(44 + out.size * 3, raw.size)
+
+            val decoded = com.example.core.voice.VoiceStudioDspEngine.readWavToMonoFloat(tmpWav24)
+            assertTrue(decoded != null)
+            assertEquals(sr, decoded!!.sampleRate)
+            assertEquals(out.size, decoded.samples.size)
+            assertEquals(out[sr / 2], decoded.samples[sr / 2], 0.0005f)
+        } finally {
+            tmpWav24.delete()
+        }
+    }
+
+    @Test
+    fun neuralVoiceEngines_githubCatalogAndSelfHostedServerRequestsAreValid() {
+        val packs = com.example.core.voice.GithubVoiceModelCatalog.packs
+        assertTrue(packs.size >= 7)
+        assertTrue(packs.all { it.downloadUrl.startsWith("https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/") && it.downloadUrl.endsWith(".tar.bz2") })
+        assertTrue(packs.any { it.id == com.example.core.voice.GithubVoiceModelCatalog.KOKORO_INT8_PACK_ID })
+        assertTrue(packs.any { it.id == com.example.core.voice.GithubVoiceModelCatalog.PIPER_RYAN_HIGH_PACK_ID })
+
+        val xttsReq = com.example.core.voice.NeuralTtsEngine.buildXttsV2Request(
+            baseUrl = "http://192.168.1.50:8020",
+            script = "Hello from XTTS",
+            language = "en",
+            referenceWavFile = null,
+        )
+        assertEquals("http://192.168.1.50:8020/tts_to_audio/", xttsReq.url.toString())
+
+        val chatterReq = com.example.core.voice.NeuralTtsEngine.buildChatterboxRequest(
+            baseUrl = "http://192.168.1.50:4123",
+            script = "Hello from Chatterbox",
+            speed = 1.0f,
+            exaggeration = 0.65f,
+            referenceWavFile = null,
+        )
+        assertEquals("http://192.168.1.50:4123/v1/audio/speech", chatterReq.url.toString())
     }
 }

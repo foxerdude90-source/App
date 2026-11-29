@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +30,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -50,9 +49,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,16 +64,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.media.MediaStoreSaver
+import com.example.core.voice.AudioBitDepth
+import com.example.core.voice.GithubVoiceModelCatalog
 import com.example.core.voice.PhrasingStyle
 import com.example.core.voice.StudioRoomPreset
 import com.example.core.voice.VoiceCategory
-import com.example.core.voice.VoiceProfile
+import com.example.core.voice.VoiceEngineBackend
+import com.example.core.voice.VoiceEngineFilter
 import com.example.ui.components.ChoicePill
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudioCard
@@ -132,7 +133,8 @@ fun VoiceScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 740.dp),
+                .widthIn(max = 740.dp)
+                .testTag("voice_lazy_column"),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -144,7 +146,7 @@ fun VoiceScreen(
                 )
             }
 
-            // Voice Library Card (16 Built-In + User Cloned Voices)
+            // Neural Voice Library Card (Edge-TTS, Kokoro-82M, Piper VITS, XTTS-v2, Chatterbox, Cloned)
             item {
                 StudioCard {
                     Row(
@@ -153,18 +155,36 @@ fun VoiceScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Voice Library (${state.voices.size})",
+                            text = "Neural Voice Library (${state.voices.size})",
                             style = MaterialTheme.typography.titleSmall,
                             color = InkObsidian,
                         )
                         TelemetryChip(
-                            label = "Active",
-                            value = "${state.selectedVoice.name} • ${state.selectedVoice.targetF0Hz.roundToInt()} Hz",
+                            label = state.selectedVoice.engine.shortLabel,
+                            value = state.selectedVoice.name,
                             accentColor = ClipperMagenta,
                             containerColor = ClipperMagentaSoft,
                         )
                     }
 
+                    // Engine Filter Row
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        items(VoiceEngineFilter.entries) { engineFilter ->
+                            ChoicePill(
+                                text = engineFilter.label,
+                                selected = state.selectedEngineFilter == engineFilter,
+                                onClick = { viewModel.selectEngineFilter(engineFilter) },
+                                accentColor = ClipperIndigo,
+                                accentSoft = ClipperIndigoSoft,
+                                tag = "voice_engine_${engineFilter.name.lowercase(Locale.US)}",
+                            )
+                        }
+                    }
+
+                    // Voice Style / Category Row
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -184,7 +204,7 @@ fun VoiceScreen(
                     val displayed = state.filteredVoices
                     if (displayed.isEmpty()) {
                         Text(
-                            text = "No cloned voices yet. Record your mic or upload an audio file below to create one.",
+                            text = "No voices match this engine & category filter. Switch back to All or record a cloned voice below.",
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSlate,
                         )
@@ -194,18 +214,60 @@ fun VoiceScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             items(displayed, key = { it.id }) { voice ->
+                                val isReady = when (voice.engine) {
+                                    VoiceEngineBackend.KOKORO_LOCAL ->
+                                        state.installedPackIds.contains(GithubVoiceModelCatalog.KOKORO_FP32_PACK_ID) ||
+                                            state.installedPackIds.contains(GithubVoiceModelCatalog.KOKORO_INT8_PACK_ID)
+                                    VoiceEngineBackend.PIPER_LOCAL ->
+                                        voice.modelPackId != null && state.installedPackIds.contains(voice.modelPackId)
+                                    else -> true
+                                }
                                 VoiceProfileCard(
                                     voice = voice,
                                     selected = voice.id == state.selectedVoiceId,
+                                    isLocalModelReady = isReady,
                                     onClick = { viewModel.selectVoice(voice.id) },
                                 )
                             }
                         }
                     }
+
+                    // Active Engine Quality & Uncompressed PCM Badge
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TelemetryChip(
+                            label = "Engine",
+                            value = state.selectedVoice.engine.badgeLabel,
+                            accentColor = ClipperIndigo,
+                            containerColor = ClipperIndigoSoft,
+                        )
+                        TelemetryChip(
+                            label = "Output",
+                            value = "${state.params.bitDepth.bitsPerSample}-bit PCM • 0% Compression",
+                            accentColor = ClipperEmerald,
+                            containerColor = ClipperEmeraldSoft,
+                        )
+                    }
                 }
             }
 
-            // Real Voice Cloning Studio Card (Mic + Audio Upload)
+            // Open-Source Offline Neural Models Manager (GitHub Releases: Kokoro-82M & Piper VITS)
+            if (state.modelPacks.isNotEmpty()) {
+                item {
+                    OpenSourceModelsCard(
+                        modelPacks = state.modelPacks,
+                        expanded = state.showModelsDrawer,
+                        onToggleExpanded = viewModel::toggleModelsDrawer,
+                        onDownloadPack = viewModel::downloadModelPack,
+                        onCancelDownload = viewModel::cancelModelPackDownload,
+                        onDeletePack = viewModel::deleteModelPack,
+                    )
+                }
+            }
+
+            // Script Composer & Phrasing Card
             item {
                 StudioCard {
                     Row(
@@ -213,18 +275,367 @@ fun VoiceScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Text(
+                            text = "Script & Phrasing",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = InkObsidian,
+                        )
+                        Text(
+                            text = "${state.scriptText.length} chars",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            color = InkSlate,
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = state.scriptText,
+                        onValueChange = viewModel::updateScript,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_script_input"),
+                        minLines = 3,
+                        maxLines = 6,
+                        placeholder = { Text("Type or paste your narration script here...", color = InkMuted) },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ClipperIndigo,
+                            unfocusedBorderColor = StudioBorder,
+                            focusedContainerColor = StudioSnow,
+                            unfocusedContainerColor = StudioSnow,
+                        ),
+                    )
+
+                    Text(
+                        text = "Sentence Pause Cadence",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = InkSlate,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PhrasingStyle.entries.forEach { style ->
+                            ChoicePill(
+                                text = style.label,
+                                selected = state.params.phrasing == style,
+                                onClick = { viewModel.selectPhrasing(style) },
+                                tag = "voice_phrasing_${style.name.lowercase(Locale.US)}",
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Generate Primary CTA Button (right below script for fast studio workflow!)
+            if (state.isGenerating) {
+                item {
+                    StudioProgressBanner(
+                        label = state.generationStatusLabel.ifBlank {
+                            "Synthesizing ${state.selectedVoice.name} (uncompressed PCM)..."
+                        },
+                        progress = state.generationProgress,
+                    )
+                }
+            }
+
+            state.errorMessage?.let { err ->
+                item {
+                    StudioCard(
+                        containerColor = ClipperRoseSoft,
+                        borderColor = ClipperRose.copy(alpha = 0.30f),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = ClipperRose)
+                            Text(err, style = MaterialTheme.typography.bodyMedium, color = InkObsidian)
+                        }
+                    }
+                }
+            }
+
+            item {
+                val needsLocalDownload =
+                    state.selectedVoice.engine.requiresModelDownload && !state.isSelectedVoiceReadyLocally
+                Button(
+                    onClick = viewModel::generateVoice,
+                    enabled = !state.isGenerating && !state.isRecordingMic && state.scriptText.isNotBlank(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (needsLocalDownload) ClipperCyan else ClipperIndigo,
+                        contentColor = StudioWhite,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .testTag("voice_generate_button"),
+                ) {
+                    Icon(
+                        imageVector = if (needsLocalDownload) Icons.Outlined.CloudDownload else Icons.Outlined.RecordVoiceOver,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (needsLocalDownload) {
+                            "Download ${state.selectedVoice.engine.shortLabel} Model Pack"
+                        } else {
+                            "Generate Uncompressed Voice (${state.selectedVoice.name})"
+                        },
+                    )
+                }
+            }
+
+            // Generated Uncompressed Audio Waveform Player & WAV Export Card
+            if (state.generatedWavFile != null && state.generatedWaveform.isNotEmpty()) {
+                item {
+                    StudioCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = ClipperIndigo,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    IconButton(
+                                        onClick = viewModel::togglePlayback,
+                                        modifier = Modifier.testTag("voice_play_pause_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                            contentDescription = if (state.isPlaying) "Pause" else "Play",
+                                            tint = StudioWhite,
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "${state.selectedVoice.name} • ${state.generatedBitsPerSample}-bit PCM WAV",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = InkObsidian,
+                                    )
+                                    Text(
+                                        text = "${MediaStoreSaver.formatDurationMs(state.generatedDurationMs)} • ${state.generatedSampleRateHz / 1000.0} kHz • Uncompressed",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                        color = InkSlate,
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = viewModel::exportWavToDevice,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StudioBorder),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("voice_save_wav_button"),
+                            ) {
+                                Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save WAV")
+                            }
+                        }
+
+                        // Real 64-bar RMS Waveform Canvas
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioSnow)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                        ) {
+                            val bars = state.generatedWaveform
+                            if (bars.isEmpty()) return@Canvas
+                            val slotW = size.width / bars.size
+                            val barW = (slotW * 0.62f).coerceAtLeast(2f)
+                            val playedCount = (bars.size * state.playbackProgress).toInt()
+                            bars.forEachIndexed { idx, amp ->
+                                val barH = (amp.coerceIn(0.08f, 1f) * size.height).coerceAtLeast(4f)
+                                val top = (size.height - barH) / 2f
+                                val x = idx * slotW + (slotW - barW) / 2f
+                                drawRoundRect(
+                                    color = if (idx <= playedCount && state.isPlaying) ClipperIndigo else ClipperIndigo.copy(alpha = 0.30f),
+                                    topLeft = Offset(x, top),
+                                    size = Size(barW, barH),
+                                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            state.savedResult?.let { saved ->
+                item {
+                    StudioCard(
+                        containerColor = ClipperEmeraldSoft,
+                        borderColor = ClipperEmerald.copy(alpha = 0.35f),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = ClipperEmerald)
+                            Column {
+                                Text("Saved ${saved.displayName}", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    text = "${saved.locationLabel} • ${MediaStoreSaver.formatByteSize(saved.sizeBytes)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                    color = ClipperEmerald,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Uncompressed PCM Quality & Voice Tuning Controls Card
+            item {
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Uncompressed PCM & Voice Engineering",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = InkObsidian,
+                        )
+                        IconButton(
+                            onClick = viewModel::resetControls,
+                            modifier = Modifier.testTag("voice_reset_controls_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = stringResource(R.string.action_reset),
+                                tint = InkSlate,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Uncompressed WAV Bit Depth (0% Lossy Compression)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = InkSlate,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AudioBitDepth.entries.forEach { depth ->
+                            ChoicePill(
+                                text = depth.label,
+                                selected = state.params.bitDepth == depth,
+                                onClick = { viewModel.selectBitDepth(depth) },
+                                accentColor = ClipperEmerald,
+                                accentSoft = ClipperEmeraldSoft,
+                                tag = "voice_bitdepth_${depth.bitsPerSample}",
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Instant Voice Cloning",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "Bit-Transparent Neural Pass-Through",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = InkObsidian,
                             )
                             Text(
-                                text = "Extracts F0 pitch, 3-band spectral timbre & cadence from your mic or any audio file.",
+                                text = "Zero dynamic compression, zero auto-EQ coloration — pure raw neural PCM.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkSlate,
                             )
                         }
+                        Switch(
+                            checked = state.params.pureUncompressedMode,
+                            onCheckedChange = viewModel::togglePureUncompressedMode,
+                            modifier = Modifier.testTag("voice_pure_uncompressed_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = StudioWhite,
+                                checkedTrackColor = ClipperEmerald,
+                            ),
+                        )
+                    }
+
+                    VoiceTuningSlider(
+                        label = "Speed",
+                        valueText = String.format(Locale.US, "%.2f×", state.params.speed),
+                        value = state.params.speed,
+                        range = 0.60f..1.60f,
+                        onValueChange = viewModel::updateSpeed,
+                    )
+                    VoiceTuningSlider(
+                        label = "Pitch Shift",
+                        valueText = String.format(Locale.US, "%+.1f st", state.params.pitchSemitones),
+                        value = state.params.pitchSemitones,
+                        range = -6f..6f,
+                        onValueChange = viewModel::updatePitch,
+                    )
+                    VoiceTuningSlider(
+                        label = "Stability / Reliability",
+                        valueText = "${(state.params.stability * 100f).roundToInt()}%",
+                        value = state.params.stability,
+                        range = 0f..1f,
+                        onValueChange = viewModel::updateStability,
+                    )
+                    VoiceTuningSlider(
+                        label = "Clarity EQ Trim (50% = Flat)",
+                        valueText = "${(state.params.clarityBoost * 100f).roundToInt()}%",
+                        value = state.params.clarityBoost,
+                        range = 0f..1f,
+                        onValueChange = viewModel::updateClarity,
+                    )
+                    VoiceTuningSlider(
+                        label = "Expressive Style / Exaggeration",
+                        valueText = "${(state.params.styleExaggeration * 100f).roundToInt()}%",
+                        value = state.params.styleExaggeration,
+                        range = 0f..1f,
+                        onValueChange = viewModel::updateStyle,
+                    )
+
+                    Text(
+                        text = "Studio Acoustics",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = InkSlate,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StudioRoomPreset.entries.forEach { room ->
+                            ChoicePill(
+                                text = room.label,
+                                selected = state.params.roomPreset == room,
+                                onClick = { viewModel.selectRoom(room) },
+                                accentColor = ClipperCyan,
+                                accentSoft = ClipperCyanSoft,
+                                tag = "voice_room_${room.name.lowercase(Locale.US)}",
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Real Voice Cloning Reference Capture Card (Mic + Audio Upload)
+            item {
+                StudioCard {
+                    Column {
+                        Text(
+                            text = "Voice Reference & Acoustic Cloning",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = InkObsidian,
+                        )
+                        Text(
+                            text = "Captures an uncompressed 24 kHz reference WAV for XTTS-v2/Chatterbox zero-shot cloning and extracts pitch/timbre for instant neural matching.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSlate,
+                        )
                     }
 
                     OutlinedTextField(
@@ -308,7 +719,7 @@ fun VoiceScreen(
                     if (state.isRecordingMic) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Listening... speak naturally for 3–8 seconds then tap Stop.",
+                                text = "Recording uncompressed 24 kHz PCM... speak naturally for 4–8 seconds then tap Stop.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ClipperRose,
                             )
@@ -335,7 +746,7 @@ fun VoiceScreen(
                                 color = ClipperMagenta,
                             )
                             Text(
-                                text = "Extracting acoustic fingerprint (F0 & 3-band timbre)...",
+                                text = "Saving uncompressed reference WAV & extracting F0/timbre...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkSlate,
                             )
@@ -355,7 +766,7 @@ fun VoiceScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Acoustic Clone Active • ${dna.voiceDescriptor}",
+                                    text = "Voice Reference Saved • ${dna.voiceDescriptor}",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = ClipperMagenta,
                                 )
@@ -374,395 +785,16 @@ fun VoiceScreen(
                 }
             }
 
-            // Script Composer & Phrasing Card
+            // Honest Self-Hosted Zero-Shot Cloning Server Configuration (Coqui XTTS-v2 & Chatterbox)
             item {
-                StudioCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Script & Phrasing",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = InkObsidian,
-                        )
-                        Text(
-                            text = "${state.scriptText.length} chars",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                            color = InkSlate,
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = state.scriptText,
-                        onValueChange = viewModel::updateScript,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("voice_script_input"),
-                        minLines = 3,
-                        maxLines = 6,
-                        placeholder = { Text("Type or paste your narration script here...", color = InkMuted) },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ClipperIndigo,
-                            unfocusedBorderColor = StudioBorder,
-                            focusedContainerColor = StudioSnow,
-                            unfocusedContainerColor = StudioSnow,
-                        ),
-                    )
-
-                    Text(
-                        text = "Phrasing & Pause Cadence",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSlate,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PhrasingStyle.entries.forEach { style ->
-                            ChoicePill(
-                                text = style.label,
-                                selected = state.params.phrasing == style,
-                                onClick = { viewModel.selectPhrasing(style) },
-                                tag = "voice_phrasing_${style.name.lowercase(Locale.US)}",
-                            )
-                        }
-                    }
-                }
-            }
-
-            // ElevenLabs-Style Voice Tuning Controls Card
-            item {
-                StudioCard {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Voice Engineering",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = InkObsidian,
-                        )
-                        IconButton(
-                            onClick = viewModel::resetControls,
-                            modifier = Modifier.testTag("voice_reset_controls_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Refresh,
-                                contentDescription = stringResource(R.string.action_reset),
-                                tint = InkSlate,
-                            )
-                        }
-                    }
-
-                    VoiceTuningSlider(
-                        label = "Speed",
-                        valueText = String.format(Locale.US, "%.2f×", state.params.speed),
-                        value = state.params.speed,
-                        range = 0.60f..1.60f,
-                        onValueChange = viewModel::updateSpeed,
-                    )
-                    VoiceTuningSlider(
-                        label = "Pitch Shift",
-                        valueText = String.format(Locale.US, "%+.1f st", state.params.pitchSemitones),
-                        value = state.params.pitchSemitones,
-                        range = -6f..6f,
-                        onValueChange = viewModel::updatePitch,
-                    )
-                    VoiceTuningSlider(
-                        label = "Stability / Reliability",
-                        valueText = "${(state.params.stability * 100f).roundToInt()}%",
-                        value = state.params.stability,
-                        range = 0f..1f,
-                        onValueChange = viewModel::updateStability,
-                    )
-                    VoiceTuningSlider(
-                        label = "Clarity & Similarity Boost",
-                        valueText = "${(state.params.clarityBoost * 100f).roundToInt()}%",
-                        value = state.params.clarityBoost,
-                        range = 0f..1f,
-                        onValueChange = viewModel::updateClarity,
-                    )
-                    VoiceTuningSlider(
-                        label = "Style Exaggeration",
-                        valueText = "${(state.params.styleExaggeration * 100f).roundToInt()}%",
-                        value = state.params.styleExaggeration,
-                        range = 0f..1f,
-                        onValueChange = viewModel::updateStyle,
-                    )
-
-                    Text(
-                        text = "Studio Acoustics",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = InkSlate,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StudioRoomPreset.entries.forEach { room ->
-                            ChoicePill(
-                                text = room.label,
-                                selected = state.params.roomPreset == room,
-                                onClick = { viewModel.selectRoom(room) },
-                                accentColor = ClipperCyan,
-                                accentSoft = ClipperCyanSoft,
-                                tag = "voice_room_${room.name.lowercase(Locale.US)}",
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (state.isGenerating) {
-                item {
-                    StudioProgressBanner(
-                        label = "Synthesizing & mastering ${state.selectedVoice.name}...",
-                        progress = state.generationProgress,
-                    )
-                }
-            }
-
-            state.errorMessage?.let { err ->
-                item {
-                    StudioCard(
-                        containerColor = ClipperRoseSoft,
-                        borderColor = ClipperRose.copy(alpha = 0.30f),
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = ClipperRose)
-                            Text(err, style = MaterialTheme.typography.bodyMedium, color = InkObsidian)
-                        }
-                    }
-                }
-            }
-
-            // Generate Primary Button
-            item {
-                Button(
-                    onClick = viewModel::generateVoice,
-                    enabled = !state.isGenerating && !state.isRecordingMic && state.scriptText.isNotBlank(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ClipperIndigo,
-                        contentColor = StudioWhite,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .testTag("voice_generate_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RecordVoiceOver,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Generate Voice (${state.selectedVoice.name})")
-                }
-            }
-
-            // Generated Audio Waveform Player & WAV Export Card
-            if (state.generatedWavFile != null && state.generatedWaveform.isNotEmpty()) {
-                item {
-                    StudioCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Surface(
-                                    color = ClipperIndigo,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(44.dp),
-                                ) {
-                                    IconButton(
-                                        onClick = viewModel::togglePlayback,
-                                        modifier = Modifier.testTag("voice_play_pause_button"),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (state.isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                            contentDescription = if (state.isPlaying) "Pause" else "Play",
-                                            tint = StudioWhite,
-                                        )
-                                    }
-                                }
-                                Column {
-                                    Text(
-                                        text = "${state.selectedVoice.name} • Mastered WAV",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = InkObsidian,
-                                    )
-                                    Text(
-                                        text = MediaStoreSaver.formatDurationMs(state.generatedDurationMs),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                        color = InkSlate,
-                                    )
-                                }
-                            }
-
-                            OutlinedButton(
-                                onClick = viewModel::exportWavToDevice,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, StudioBorder),
-                                modifier = Modifier.testTag("voice_save_wav_button"),
-                            ) {
-                                Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save WAV")
-                            }
-                        }
-
-                        // Real 64-bar RMS Waveform Canvas
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(54.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(StudioSnow)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            val bars = state.generatedWaveform
-                            if (bars.isEmpty()) return@Canvas
-                            val slotW = size.width / bars.size
-                            val barW = (slotW * 0.62f).coerceAtLeast(2f)
-                            val playedCount = (bars.size * state.playbackProgress).toInt()
-                            bars.forEachIndexed { idx, amp ->
-                                val barH = (amp.coerceIn(0.08f, 1f) * size.height).coerceAtLeast(4f)
-                                val top = (size.height - barH) / 2f
-                                val x = idx * slotW + (slotW - barW) / 2f
-                                drawRoundRect(
-                                    color = if (idx <= playedCount && state.isPlaying) ClipperIndigo else ClipperIndigo.copy(alpha = 0.30f),
-                                    topLeft = Offset(x, top),
-                                    size = Size(barW, barH),
-                                    cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            state.savedResult?.let { saved ->
-                item {
-                    StudioCard(
-                        containerColor = ClipperEmeraldSoft,
-                        borderColor = ClipperEmerald.copy(alpha = 0.35f),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = ClipperEmerald)
-                            Column {
-                                Text("Saved ${saved.displayName}", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = "${saved.locationLabel} • ${MediaStoreSaver.formatByteSize(saved.sizeBytes)}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
-                                    color = ClipperEmerald,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoiceProfileCard(
-    voice: VoiceProfile,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Surface(
-        modifier = Modifier
-            .width(164.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .testTag("voice_card_${voice.id}")
-            .clickable(onClick = onClick),
-        color = if (selected) ClipperIndigoSoft else StudioSnow,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            width = if (selected) 1.25.dp else 0.75.dp,
-            color = if (selected) ClipperIndigo else StudioBorder,
-        ),
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = voice.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (selected) ClipperIndigo else InkObsidian,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Icon(
-                    imageVector = Icons.Outlined.GraphicEq,
-                    contentDescription = null,
-                    tint = if (voice.isCloned) ClipperMagenta else ClipperIndigo,
-                    modifier = Modifier.size(16.dp),
+                SelfHostedCloneServerCard(
+                    xttsServerUrl = state.xttsServerUrl,
+                    chatterboxServerUrl = state.chatterboxServerUrl,
+                    activeReferenceLabel = state.activeReferenceLabel,
+                    onXttsUrlChange = viewModel::updateXttsServerUrl,
+                    onChatterboxUrlChange = viewModel::updateChatterboxServerUrl,
                 )
             }
-            Text(
-                text = voice.tagline,
-                style = MaterialTheme.typography.bodySmall,
-                color = InkSlate,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = "${if (voice.isCloned) "CLONE" else voice.category.label.uppercase(Locale.US)} • ${voice.targetF0Hz.roundToInt()} Hz",
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                color = if (voice.isCloned) ClipperMagenta else InkMuted,
-                maxLines = 1,
-            )
         }
-    }
-}
-
-@Composable
-private fun VoiceTuningSlider(
-    label: String,
-    valueText: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(label, style = MaterialTheme.typography.bodySmall, color = InkObsidian)
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                color = ClipperIndigo,
-            )
-        }
-        Slider(
-            value = value,
-            onValueChange = onValueChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(
-                thumbColor = ClipperIndigo,
-                activeTrackColor = ClipperIndigo,
-                inactiveTrackColor = StudioBorder,
-            ),
-        )
     }
 }
