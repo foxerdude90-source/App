@@ -39,6 +39,9 @@ enum class StudioToolId(
     val subtitle: String,
     val tag: String,
 ) {
+    SEO_TRENDS("SEO & Trends Finder", "Live Google Trends, multi-engine keywords, opportunity scores & URL audit", "studio_tool_seo_trends"),
+    COMIC_SCRAPER("Comic / Manhwa Bot", "Reverse-sorted chapter crawler, smart pauses, resume log & zero-gap reader", "studio_tool_comic_scraper"),
+    WEB_FETCHER("Universal Web Fetcher", "Fetch URL assets (3D/media), whole offline pages & HTML/CSS/JS code", "studio_tool_web_fetcher"),
     MAPS("Maps 3D", "Tesla 3D Drive, satellite, live GPS & turn-by-turn nav", "studio_tool_maps"),
     MUSIC_DETECTOR("Song & Music Detector", "Music Recognition • Offline Chromaprint/AcoustID, 2–4s song ID & album art", "studio_tool_music_detector"),
     VELOCITY_STUDIO("Velocity Studio", "Beat-sync smooth slow-mo & custom CapCut curves", "studio_tool_velocity"),

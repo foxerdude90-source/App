@@ -58,6 +58,7 @@ import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.captions.CaptionsViewModel
 import com.example.ui.features.compress.CompressViewModel
+import com.example.ui.features.comic.ComicScraperViewModel
 import com.example.ui.features.cutout.CutoutScreen
 import com.example.ui.features.cutout.CutoutViewModel
 import com.example.ui.features.fetch.FetchScreen
@@ -66,6 +67,7 @@ import com.example.ui.features.image.ImageStudioViewModel
 import com.example.ui.features.maps.MapsScreen
 import com.example.ui.features.maps.MapsViewModel
 import com.example.ui.features.music.MusicDetectorViewModel
+import com.example.ui.features.seo.SeoTrendsViewModel
 import com.example.ui.features.studio.StudioScreen
 import com.example.ui.features.studio.StudioToolId
 import com.example.ui.features.studio.StudioViewModel
@@ -74,6 +76,7 @@ import com.example.ui.features.upscale.UpscaleViewModel
 import com.example.ui.features.velocity.VelocityViewModel
 import com.example.ui.features.voice.VoiceScreen
 import com.example.ui.features.voice.VoiceViewModel
+import com.example.ui.features.webfetch.WebFetcherViewModel
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
 import com.example.ui.theme.InkSlate
@@ -146,6 +149,9 @@ fun ClipperApp(
     musicDetectorViewModel: MusicDetectorViewModel = viewModel(),
     soundExtractorViewModel: SoundExtractorViewModel = viewModel(),
     songDownloaderViewModel: SongDownloaderViewModel = viewModel(),
+    seoTrendsViewModel: SeoTrendsViewModel = viewModel(),
+    comicScraperViewModel: ComicScraperViewModel = viewModel(),
+    webFetcherViewModel: WebFetcherViewModel = viewModel(),
 ) {
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
@@ -235,6 +241,9 @@ fun ClipperApp(
                         musicDetectorViewModel = musicDetectorViewModel,
                         soundExtractorViewModel = soundExtractorViewModel,
                         songDownloaderViewModel = songDownloaderViewModel,
+                        seoTrendsViewModel = seoTrendsViewModel,
+                        comicScraperViewModel = comicScraperViewModel,
+                        webFetcherViewModel = webFetcherViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -313,6 +322,9 @@ fun ClipperApp(
                     musicDetectorViewModel = musicDetectorViewModel,
                     soundExtractorViewModel = soundExtractorViewModel,
                     songDownloaderViewModel = songDownloaderViewModel,
+                    seoTrendsViewModel = seoTrendsViewModel,
+                    comicScraperViewModel = comicScraperViewModel,
+                    webFetcherViewModel = webFetcherViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -342,6 +354,9 @@ private fun ClipperTabContent(
     musicDetectorViewModel: MusicDetectorViewModel,
     soundExtractorViewModel: SoundExtractorViewModel,
     songDownloaderViewModel: SongDownloaderViewModel,
+    seoTrendsViewModel: SeoTrendsViewModel,
+    comicScraperViewModel: ComicScraperViewModel,
+    webFetcherViewModel: WebFetcherViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -372,6 +387,9 @@ private fun ClipperTabContent(
                 musicDetectorViewModel = musicDetectorViewModel,
                 soundExtractorViewModel = soundExtractorViewModel,
                 songDownloaderViewModel = songDownloaderViewModel,
+                seoTrendsViewModel = seoTrendsViewModel,
+                comicScraperViewModel = comicScraperViewModel,
+                webFetcherViewModel = webFetcherViewModel,
                 modifier = Modifier.fillMaxSize(),
             )
         }

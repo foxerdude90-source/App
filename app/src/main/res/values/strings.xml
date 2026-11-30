@@ -62,7 +62,7 @@
 
     <!-- Pro Lab Screen -->
     <string name="studio_title">Pro Media Lab</string>
-    <string name="studio_subtitle">18 hardware-accelerated maps, sound extractor, song downloader, image studio, video &amp; caption tools.</string>
+    <string name="studio_subtitle">21 tools: SEO &amp; Trends, Comic/Manhwa Bot Crawler, Universal Web Fetcher, 3D Maps, Music ID &amp; Studio.</string>
 
     <!-- Maps Screen -->
     <string name="maps_title">Maps 3D</string>

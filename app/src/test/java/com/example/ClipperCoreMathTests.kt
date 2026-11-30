@@ -1466,5 +1466,163 @@ class ClipperCoreMathTests {
         assertTrue(tallShadow.minOf { it.lat } < shortShadow.minOf { it.lat })
         assertTrue(tallShadow.maxOf { it.lng } > shortShadow.maxOf { it.lng })
     }
+
+    @Test
+    fun seoTrendsEngine_parsesRssScoresKeywordsAndAuditsHtml() {
+        val sampleRss = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+              <channel>
+                <item>
+                  <title>Blender 5.0 Release</title>
+                  <ht:approx_traffic>200K+</ht:approx_traffic>
+                  <ht:news_item>
+                    <ht:news_item_title>Blender 5.0 launches with real-time raytracing</ht:news_item_title>
+                    <ht:news_item_url>https://example.com/blender</ht:news_item_url>
+                  </ht:news_item>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val trends = com.example.core.seo.SeoTrendsEngine.parseGoogleTrendsRssXml(sampleRss)
+        assertEquals(1, trends.size)
+        assertEquals("Blender 5.0 Release", trends.first().title)
+        assertEquals(200_000L, trends.first().trafficNumeric)
+
+        val scored = com.example.core.seo.SeoTrendsEngine.computeKeywordMetrics(
+            sourceHits = mapOf(
+                "blender" to listOf("Google" to 0, "YouTube" to 0, "Wikipedia" to 0),
+                "how to render glass in blender tutorial" to listOf("Google" to 1, "YouTube" to 0),
+                "best blender addons buy" to listOf("Google" to 2),
+            ),
+            liveTrendTitlesLower = listOf("blender"),
+        )
+        assertEquals(3, scored.size)
+        val longTail = scored.first { it.keyword.startsWith("how to") }
+        val headTerm = scored.first { it.keyword == "blender" }
+        assertTrue(longTail.difficultyScore < headTerm.difficultyScore)
+        assertEquals(com.example.core.seo.SearchIntent.INFORMATIONAL, longTail.intent)
+        assertTrue(headTerm.isTrendingBoost)
+
+        val audit = com.example.core.seo.SeoTrendsEngine.analyzeHtmlSeo(
+            originalUrl = "https://example.com/guide",
+            finalUrl = "https://example.com/guide",
+            httpStatus = 200,
+            html = """
+                <html><head>
+                  <title>Complete 3D Modeling Workflow Guide for Creators</title>
+                  <meta name="description" content="Learn step-by-step 3D modeling, UV unwrapping, PBR shaders, and real-time export workflows for mobile and desktop engines.">
+                  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                  <meta property="og:title" content="3D Guide">
+                  <link rel="canonical" href="https://example.com/guide">
+                  <script type="application/ld+json">{"@type":"Article"}</script>
+                </head><body>
+                  <h1>3D Modeling Guide</h1>
+                  <h2>Step One</h2>
+                  <p>${"modeling shader export texture workflow ".repeat(70)}</p>
+                  <img src="/a.png" alt="Shader preview">
+                </body></html>
+            """.trimIndent(),
+        )
+        assertTrue(audit.healthScore >= 90)
+        assertEquals(1, audit.imagesWithAlt)
+        assertTrue(audit.topTerms.isNotEmpty())
+    }
+
+    @Test
+    fun comicCrawlerEngine_reverseSortsChaptersPreservesPanelOrderAndResumes() {
+        val seriesHtml = """
+            <html><head><title>Solo Shadow - Read Manhwa</title></head><body>
+              <h1>Solo Shadow</h1>
+              <ul class="main">
+                <li class="wp-manga-chapter"><a href="/series/solo/chapter-102/">Chapter 102</a></li>
+                <li class="wp-manga-chapter"><a href="/series/solo/chapter-101/">Chapter 101</a></li>
+                <li class="wp-manga-chapter"><a href="/series/solo/chapter-12-5/">Chapter 12.5</a></li>
+                <li class="wp-manga-chapter"><a href="/series/solo/chapter-1/">Chapter 1</a></li>
+              </ul>
+            </body></html>
+        """.trimIndent()
+        val series = com.example.core.comic.ComicCrawlerEngine.discoverSeriesFromHtml(
+            html = seriesHtml,
+            baseUrl = "https://comics.example.com/series/solo/",
+            sortOrder = com.example.core.comic.ChapterSortOrder.ASCENDING_CH1_FIRST,
+        )
+        assertEquals(4, series.chapters.size)
+        assertEquals(1.0, series.chapters[0].chapterNumber!!, 0.001)
+        assertEquals(12.5, series.chapters[1].chapterNumber!!, 0.001)
+        assertEquals(101.0, series.chapters[2].chapterNumber!!, 0.001)
+        assertEquals(102.0, series.chapters[3].chapterNumber!!, 0.001)
+        assertEquals("Chapter_0001", series.chapters[0].folderName)
+        assertEquals("Chapter_0012_5", series.chapters[1].folderName)
+        assertEquals("001.webp", com.example.core.comic.ComicCrawlerEngine.formatZeroPaddedPageName(1, "webp"))
+
+        val chapterHtml = """
+            <html><body>
+              <img src="https://cdn.example.com/logo.png">
+              <div id="readerarea">
+                <img data-src="https://cdn.example.com/ch1/p1.webp">
+                <img data-original="https://cdn.example.com/ch1/p2.webp">
+                <img data-lazy-src="https://cdn.example.com/ch1/p3.jpg">
+              </div>
+            </body></html>
+        """.trimIndent()
+        val panels = com.example.core.comic.ComicCrawlerEngine.extractOrderedPanelImagesFromHtml(
+            html = chapterHtml,
+            pageUrl = "https://comics.example.com/series/solo/chapter-1/",
+        )
+        assertEquals(3, panels.size)
+        assertEquals("https://cdn.example.com/ch1/p1.webp", panels[0].url)
+        assertEquals("https://cdn.example.com/ch1/p2.webp", panels[1].url)
+        assertEquals("https://cdn.example.com/ch1/p3.jpg", panels[2].url)
+
+        val tempDir = java.io.File.createTempFile("comic_resume_test", "").apply {
+            delete()
+            mkdirs()
+        }
+        try {
+            com.example.core.comic.ComicCrawlerEngine.appendCompletedChapter(
+                seriesDir = tempDir,
+                chapterUrl = "https://comics.example.com/series/solo/chapter-1/",
+                folderName = "Chapter_0001",
+                pageCount = 42,
+            )
+            val resumeMap = com.example.core.comic.ComicCrawlerEngine.readCompletedChapterUrls(tempDir)
+            assertEquals("Chapter_0001" to 42, resumeMap["https://comics.example.com/series/solo/chapter-1/"])
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun universalWebFetcher_extracts3dModelsAndRewritesOfflineSnapshot() {
+        val html = """
+            <html><head>
+              <link rel="stylesheet" href="/css/theme.css">
+            </head><body>
+              <model-viewer src="/models/mecha_hero.glb"></model-viewer>
+              <a href="https://assets.example.com/pack/textures.zip">Download Textures</a>
+              <img data-src="https://cdn.example.com/page/01.webp">
+            </body></html>
+        """.trimIndent()
+        val assets = com.example.core.webfetch.UniversalWebFetcherEngine.extractAssetsFromHtml(
+            html = html,
+            baseUrl = "https://3d.example.com/view/mecha",
+        )
+        assertTrue(assets.any { it.category == com.example.core.webfetch.WebAssetCategory.MODEL_3D && it.extension == "glb" })
+        assertTrue(assets.any { it.category == com.example.core.webfetch.WebAssetCategory.ARCHIVE && it.extension == "zip" })
+        assertTrue(assets.any { it.category == com.example.core.webfetch.WebAssetCategory.IMAGE && it.extension == "webp" })
+
+        val rewritten = com.example.core.webfetch.UniversalWebFetcherEngine.rewriteHtmlForOfflineSnapshot(
+            html = html,
+            baseUrl = "https://3d.example.com/view/mecha",
+            urlToRelativePath = mapOf(
+                "https://3d.example.com/css/theme.css" to "assets/style_001.css",
+                "https://cdn.example.com/page/01.webp" to "assets/img_001.webp",
+            ),
+        )
+        assertTrue(rewritten.contains("assets/style_001.css"))
+        assertTrue(rewritten.contains("assets/img_001.webp"))
+    }
 }
+
 

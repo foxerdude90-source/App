@@ -30,8 +30,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.BrandingWatermark
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ColorLens
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MergeType
@@ -87,14 +90,20 @@ import com.example.ui.features.audio.SoundExtractorScreen
 import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.captions.CaptionsScreen
 import com.example.ui.features.captions.CaptionsViewModel
+import com.example.ui.features.comic.ComicScraperScreen
+import com.example.ui.features.comic.ComicScraperViewModel
 import com.example.ui.features.compress.CompressScreen
 import com.example.ui.features.compress.CompressViewModel
 import com.example.ui.features.image.ImageStudioScreen
 import com.example.ui.features.image.ImageStudioViewModel
 import com.example.ui.features.music.MusicDetectorScreen
 import com.example.ui.features.music.MusicDetectorViewModel
+import com.example.ui.features.seo.SeoTrendsScreen
+import com.example.ui.features.seo.SeoTrendsViewModel
 import com.example.ui.features.velocity.VelocityScreen
 import com.example.ui.features.velocity.VelocityViewModel
+import com.example.ui.features.webfetch.WebFetcherScreen
+import com.example.ui.features.webfetch.WebFetcherViewModel
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
 import com.example.ui.theme.ClipperCyan
@@ -124,6 +133,9 @@ fun StudioScreen(
     musicDetectorViewModel: MusicDetectorViewModel,
     soundExtractorViewModel: SoundExtractorViewModel,
     songDownloaderViewModel: SongDownloaderViewModel,
+    seoTrendsViewModel: SeoTrendsViewModel,
+    comicScraperViewModel: ComicScraperViewModel,
+    webFetcherViewModel: WebFetcherViewModel,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -155,7 +167,50 @@ fun StudioScreen(
             .fillMaxSize()
             .background(StudioSnow),
     ) { activeTool ->
-        if (activeTool == StudioToolId.MUSIC_DETECTOR) {
+        if (activeTool == StudioToolId.SEO_TRENDS) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                SeoTrendsScreen(viewModel = seoTrendsViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.COMIC_SCRAPER) {
+            val comicState by comicScraperViewModel.uiState.collectAsStateWithLifecycle()
+            if (comicState.activeReaderSession != null) {
+                ComicScraperScreen(viewModel = comicScraperViewModel, modifier = Modifier.fillMaxSize())
+            } else {
+                Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                    Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        ToolWorkspaceHeader(
+                            title = activeTool.title,
+                            subtitle = activeTool.subtitle,
+                            onBack = { viewModel.openTool(null) },
+                        )
+                    }
+                    ComicScraperScreen(viewModel = comicScraperViewModel, modifier = Modifier.weight(1f))
+                }
+            }
+        } else if (activeTool == StudioToolId.WEB_FETCHER) {
+            val webState by webFetcherViewModel.uiState.collectAsStateWithLifecycle()
+            if (webState.viewingSnapshot != null) {
+                WebFetcherScreen(viewModel = webFetcherViewModel, modifier = Modifier.fillMaxSize())
+            } else {
+                Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                    Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                        ToolWorkspaceHeader(
+                            title = activeTool.title,
+                            subtitle = activeTool.subtitle,
+                            onBack = { viewModel.openTool(null) },
+                        )
+                    }
+                    WebFetcherScreen(viewModel = webFetcherViewModel, modifier = Modifier.weight(1f))
+                }
+            }
+        } else if (activeTool == StudioToolId.MUSIC_DETECTOR) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
                 Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     ToolWorkspaceHeader(
@@ -377,6 +432,9 @@ fun StudioScreen(
                         StudioToolId.FRAME_GRABBER -> FrameGrabberWorkspace(state, viewModel)
                         StudioToolId.VIDEO_LOOPER -> VideoLooperWorkspace(state, viewModel)
                         StudioToolId.FORENSICS -> ForensicsWorkspace(state, viewModel)
+                        StudioToolId.SEO_TRENDS,
+                        StudioToolId.COMIC_SCRAPER,
+                        StudioToolId.WEB_FETCHER,
                         StudioToolId.MAPS,
                         StudioToolId.MUSIC_DETECTOR,
                         StudioToolId.VELOCITY_STUDIO,
@@ -403,7 +461,10 @@ private fun ProLabHubGrid(
     modifier: Modifier = Modifier,
 ) {
     val tools = StudioToolId.entries.filterNot {
-        it == StudioToolId.MAPS ||
+        it == StudioToolId.SEO_TRENDS ||
+            it == StudioToolId.COMIC_SCRAPER ||
+            it == StudioToolId.WEB_FETCHER ||
+            it == StudioToolId.MAPS ||
             it == StudioToolId.MUSIC_DETECTOR ||
             it == StudioToolId.VELOCITY_STUDIO ||
             it == StudioToolId.IMAGE_STUDIO
@@ -424,7 +485,49 @@ private fun ProLabHubGrid(
             Spacer(modifier = Modifier.height(4.dp))
         }
 
-        // #1 Featured Hero Tool: Song & Music Detector (Immediately visible above the fold!)
+        // Featured Hero Tool: SEO Keywords & Live Trending Topics Finder
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.SEO_TRENDS,
+                icon = Icons.AutoMirrored.Outlined.TrendingUp,
+                badge = "SEO + TRENDS",
+                description = "Live Google Trends RSS, Wikipedia views, multi-engine keyword opportunity scores, clusters & URL on-page SEO audit.",
+                accent = ClipperIndigo,
+                softBg = ClipperIndigoSoft,
+                buttonTag = "studio_open_seo_trends_button",
+                onClick = { onSelectTool(StudioToolId.SEO_TRENDS) },
+            )
+        }
+
+        // Featured Hero Tool: Comic / Manhwa & Site Ordered Bot Crawler + Zero-Gap Reader
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.COMIC_SCRAPER,
+                icon = Icons.Outlined.AutoStories,
+                badge = "BOT + READER",
+                description = "Reverse-sorted chapter crawler (Ch.1→N), anti-block smart pauses, downloaded.txt resume, CBZ export & seamless vertical reader.",
+                accent = ClipperMagenta,
+                softBg = ClipperMagentaSoft,
+                buttonTag = "studio_open_comic_scraper_button",
+                onClick = { onSelectTool(StudioToolId.COMIC_SCRAPER) },
+            )
+        }
+
+        // Featured Hero Tool: Universal Web & Asset Fetcher (Assets, Whole Page Offline, Code)
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.WEB_FETCHER,
+                icon = Icons.Outlined.Language,
+                badge = "3 MODES",
+                description = "Fetch URL assets (3D .glb/.obj/.fbx, media, archives), save whole rendered pages offline to Vault, or inspect HTML/CSS/JS code.",
+                accent = ClipperCyan,
+                softBg = ClipperCyanSoft,
+                buttonTag = "studio_open_web_fetcher_button",
+                onClick = { onSelectTool(StudioToolId.WEB_FETCHER) },
+            )
+        }
+
+        // Featured Hero Tool: Song & Music Detector
         item {
             FeaturedMusicDetectorCard(
                 onClick = { onSelectTool(StudioToolId.MUSIC_DETECTOR) },
@@ -890,7 +993,112 @@ private fun FeaturedMusicDetectorCard(
     }
 }
 
+@Composable
+private fun FeaturedProToolBanner(
+    tool: StudioToolId,
+    icon: ImageVector,
+    badge: String,
+    description: String,
+    accent: Color,
+    softBg: Color,
+    buttonTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .testTag(tool.tag)
+            .clickable(onClick = onClick),
+        color = StudioWhite,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.50f)),
+        shadowElevation = 2.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(softBg.copy(alpha = 0.35f))
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = tool.title,
+                    tint = StudioWhite,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = tool.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = InkObsidian,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Surface(
+                        color = accent.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp),
+                    ) {
+                        Text(
+                            text = badge,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMono,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = accent,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSlate,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = StudioWhite,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.testTag(buttonTag),
+            ) {
+                Text(
+                    text = "Open",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                )
+            }
+        }
+    }
+}
+
 private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color> = when (tool) {
+    StudioToolId.SEO_TRENDS -> Triple(Icons.AutoMirrored.Outlined.TrendingUp, ClipperIndigo, ClipperIndigoSoft)
+    StudioToolId.COMIC_SCRAPER -> Triple(Icons.Outlined.AutoStories, ClipperMagenta, ClipperMagentaSoft)
+    StudioToolId.WEB_FETCHER -> Triple(Icons.Outlined.Language, ClipperCyan, ClipperCyanSoft)
     StudioToolId.MAPS -> Triple(Icons.Outlined.Map, ClipperCyan, ClipperCyanSoft)
     StudioToolId.MUSIC_DETECTOR -> Triple(Icons.Outlined.MusicNote, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.VELOCITY_STUDIO -> Triple(Icons.Outlined.ShowChart, ClipperIndigo, ClipperIndigoSoft)
