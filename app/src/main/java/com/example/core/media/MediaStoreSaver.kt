@@ -118,6 +118,74 @@ object MediaStoreSaver {
         }
     }
 
+    /**
+     * Saves a file into a dedicated subfolder under Downloads/Clipper/<subfolderName>/ using
+     * zero-permission scoped MediaStore.Downloads on Android 10+ (API 29+).
+     */
+    fun saveFileToSubfolder(
+        context: Context,
+        sourceFile: File,
+        subfolderName: String,
+        displayName: String,
+        mimeType: String,
+    ): SavedMediaResult {
+        val safeFolder = sanitizeFileName(subfolderName).take(48).ifBlank { "WebVault" }
+        val safeName = sanitizeFileName(displayName)
+        val sizeBytes = sourceFile.length()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/Clipper/$safeFolder"
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(collection, values)
+                ?: error("Could not create MediaStore entry for $safeName")
+
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    FileInputStream(sourceFile).use { input ->
+                        input.copyTo(out, bufferSize = 64 * 1024)
+                    }
+                } ?: error("Could not open output stream for $safeName")
+
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+                return SavedMediaResult(
+                    uri = uri,
+                    displayName = safeName,
+                    sizeBytes = sizeBytes,
+                    locationLabel = "$relativePath/$safeName",
+                )
+            } catch (t: Throwable) {
+                resolver.delete(uri, null, null)
+                throw t
+            }
+        } else {
+            val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.filesDir, "Clipper")
+            val targetDir = File(File(baseDir, "Clipper"), safeFolder).apply { mkdirs() }
+            val destFile = File(targetDir, safeName)
+            FileInputStream(sourceFile).use { input ->
+                FileOutputStream(destFile).use { out ->
+                    input.copyTo(out, bufferSize = 64 * 1024)
+                }
+            }
+            return SavedMediaResult(
+                uri = Uri.fromFile(destFile),
+                displayName = safeName,
+                sizeBytes = destFile.length(),
+                locationLabel = destFile.absolutePath,
+            )
+        }
+    }
+
     fun sanitizeFileName(raw: String): String {
         val cleaned = raw.trim()
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")

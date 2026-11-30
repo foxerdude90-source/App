@@ -50,6 +50,7 @@ userMessagingPlatform = "3.1.0"
 sherpaOnnx = "v1.13.5"
 commonsCompress = "1.27.1"
 ttsEdgeJava = "1.3.4"
+jsoup = "1.18.3"
 
 
 [libraries]
@@ -119,6 +120,7 @@ user-messaging-platform = { group = "com.google.android.ump", name = "user-messa
 sherpa-onnx = { group = "com.github.k2-fsa.sherpa-onnx", name = "sherpa-onnx", version.ref = "sherpaOnnx" }
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 tts-edge-java = { group = "io.github.whitemagic2014", name = "tts-edge-java", version.ref = "ttsEdgeJava" }
+jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 
 
 [plugins]
