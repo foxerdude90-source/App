@@ -1,6 +1,11 @@
 package com.example.core.comic
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfDocument
 import android.os.Environment
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.SaveCategory
@@ -97,6 +102,8 @@ object ComicCrawlerEngine {
         "doubleclick", "googlesyndication", "facebook.com/tr", "pixel", "analytics",
         "gravatar", "emoji", "smiley", "badge", "discord", "patreon", "ko-fi", "paypal",
         "spinner", "loading", "placeholder", "1x1", "spacer", "share-", "social-",
+        "bg_transparency", "transparent.gif", "blank.gif", "thumb_", "/thumb/",
+        "episode_thumb", "mobile_thumb", "square_thumb", "creator_icon", "profile_",
     )
 
     private val chapterLinkHintRegex = Regex(
@@ -449,17 +456,23 @@ object ComicCrawlerEngine {
             }
         }
 
-        // 2. Targeted comic/manhwa reader containers first (prevents scraping sidebar thumbnails!)
+        // 2. Targeted comic/manhwa reader containers first (prevents scraping sidebar / episode carousels!)
         if (orderedUrls.isEmpty()) {
             val readerContainers = doc.select(
-                "#readerarea, .reading-content, .chapter-content, .container-chapter-reader, " +
-                    ".vung-doc, .page-break, #chapter-reader, .comic-images, .reader-area, " +
-                    ".viewer_lst, #_imageList, .chapter-images, [class*=reader-content]"
+                "#_imageList, .viewer_img, #readerarea, .reading-content, .chapter-content, " +
+                    ".container-chapter-reader, .vung-doc, .page-break, #chapter-reader, " +
+                    ".comic-images, .reader-area, .viewer_lst, .chapter-images, [class*=reader-content]"
             )
             if (readerContainers.isNotEmpty()) {
                 readerContainers.forEach { container ->
-                    container.select("img").forEach { img -> addCandidate(extractBestImgUrl(img)) }
-                    container.select("picture source").forEach { srcEl ->
+                    // Strip nested episode carousels / recommendations / comments inside containers
+                    val cleanContainer = container.clone()
+                    cleanContainer.select(
+                        ".episode_lst, .episode_cont, .swiper-wrapper, .recommend, .related, " +
+                            ".comment, .comments, .nav, header, footer, aside"
+                    ).remove()
+                    cleanContainer.select("img").forEach { img -> addCandidate(extractBestImgUrl(img)) }
+                    cleanContainer.select("picture source").forEach { srcEl ->
                         addCandidate(pickLargestFromSrcset(srcEl.attr("srcset")))
                     }
                 }
@@ -471,13 +484,16 @@ object ComicCrawlerEngine {
             extractEmbeddedScriptImageArrays(html, pageUrl).forEach { addCandidate(it) }
         }
 
-        // 4. Fallback: all main content / body images in exact DOM order
+        // 4. Fallback: all main content / body images in exact DOM order (excluding carousels/nav/footer)
         if (orderedUrls.isEmpty()) {
-            val scope = doc.selectFirst("main, article, #content, .content") ?: doc.body()
+            val scope = (doc.selectFirst("main, article, #content, .content") ?: doc.body())?.clone()
+            scope?.select(
+                "header, footer, nav, aside, .episode_lst, .swiper-wrapper, .recommend, .related, .comment, .comments"
+            )?.remove()
             scope?.select("img")?.forEach { img ->
                 val wAttr = img.attr("width").toIntOrNull()
                 val hAttr = img.attr("height").toIntOrNull()
-                if ((wAttr != null && wAttr in 1..64) || (hAttr != null && hAttr in 1..64)) {
+                if ((wAttr != null && wAttr in 1..240) || (hAttr != null && hAttr in 1..100)) {
                     return@forEach
                 }
                 addCandidate(extractBestImgUrl(img))
@@ -490,6 +506,52 @@ object ComicCrawlerEngine {
                 url = imgUrl,
                 refererUrl = pageUrl,
                 extension = inferImageExtension(imgUrl),
+            )
+        }
+    }
+
+    /**
+     * Mathematical Dominant-Width Strip Clustering (unit-tested):
+     * Real manhwa/webtoon episodes share a uniform column width (e.g., 800px, 720px, or 1080px),
+     * whereas character thumbnails (#3, #4, #5), icons, and ad banners have tiny or wildly different widths.
+     * Groups measured images into 64px width buckets, identifies the dominant high-res comic width
+     * (>= minWidthPx), and keeps ONLY panels belonging to the real comic strip in exact top-to-bottom Y order!
+     */
+    fun filterMeasuredPanelsByDominantWidth(
+        measured: List<VisualMeasuredImage>,
+        pageUrl: String,
+        minWidthPx: Int = 300,
+    ): List<ScrapedPanelImage> {
+        val candidates = measured.filter { img ->
+            !isNoiseOrNonPanelUrl(img.url) &&
+                img.naturalWidth >= minWidthPx &&
+                img.naturalHeight >= 100
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        // Find dominant column width bucket (64px bins) weighted by total vertical height
+        val bucketScores = HashMap<Int, Long>()
+        candidates.forEach { img ->
+            val bin = (img.naturalWidth / 64) * 64
+            bucketScores[bin] = (bucketScores[bin] ?: 0L) + img.naturalHeight.toLong()
+        }
+        val dominantBin = bucketScores.maxByOrNull { it.value }?.key ?: minWidthPx
+        val minAllowedWidth = (dominantBin * 0.65).toInt().coerceAtLeast(minWidthPx)
+
+        val filtered = candidates
+            .filter { img ->
+                val isTinySquareThumb = img.naturalWidth < 380 && abs(img.naturalWidth - img.naturalHeight) <= 32
+                !isTinySquareThumb && img.naturalWidth >= minAllowedWidth
+            }
+            .sortedWith(compareBy<VisualMeasuredImage> { it.topY }.thenBy { it.domIndex })
+
+        val finalSet = if (filtered.isNotEmpty()) filtered else candidates
+        return finalSet.mapIndexed { idx, img ->
+            ScrapedPanelImage(
+                orderIndex = idx + 1,
+                url = img.url,
+                refererUrl = pageUrl,
+                extension = inferImageExtension(img.url),
             )
         }
     }
@@ -570,11 +632,22 @@ object ComicCrawlerEngine {
         chapterDir.mkdirs()
         if (panels.isEmpty()) return@withContext 0
 
+        // Clean any stale partial files from previous interrupted attempt in this chapter folder
+        chapterDir.listFiles()?.forEach { if (it.isFile) it.delete() }
+
         val sem = Semaphore(settings.pageConcurrency.coerceIn(1, 4))
         var doneCount = 0
         val lock = Any()
 
-        val results = coroutineScope {
+        data class DownloadedPanelMeta(
+            val orderIndex: Int,
+            val file: File,
+            val width: Int,
+            val height: Int,
+            val ext: String,
+        )
+
+        val downloaded = coroutineScope {
             panels.map { panel ->
                 async {
                     sem.withPermit {
@@ -584,18 +657,73 @@ object ComicCrawlerEngine {
                             minBytes = settings.minImageBytes,
                             maxRetries = settings.maxRetries,
                         )
+                        val meta = saved?.let { f ->
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(f.absolutePath, opts)
+                            val w = opts.outWidth
+                            val h = opts.outHeight
+                            if (w > 0 && h > 0 && (w < settings.minPanelWidthPx || h < 90)) {
+                                // Low-res icon / character avatar thumbnail -> discard!
+                                f.delete()
+                                null
+                            } else {
+                                DownloadedPanelMeta(
+                                    orderIndex = panel.orderIndex,
+                                    file = f,
+                                    width = w,
+                                    height = h,
+                                    ext = f.extension.ifBlank { "jpg" },
+                                )
+                            }
+                        }
                         synchronized(lock) {
                             doneCount++
                             onPanelProgress(doneCount, panels.size)
                         }
-                        saved
+                        meta
                     }
                 }
-            }.awaitAll()
+            }.awaitAll().filterNotNull().sortedBy { it.orderIndex }
         }
 
-        // Ensure downloaded files are cleanly named and non-empty
-        results.count { it != null && it.exists() && it.length() > 0L }
+        if (downloaded.isEmpty()) return@withContext 0
+
+        // Post-download Dominant Width Clustering: removes low-res character carousel thumbnails
+        // that slipped past HTML selectors when high-res episode panels are present!
+        val withDims = downloaded.filter { it.width >= settings.minPanelWidthPx && it.height >= 100 }
+        val kept = if (withDims.size >= 3) {
+            val bucketWeight = HashMap<Int, Long>()
+            withDims.forEach { d ->
+                val bin = (d.width / 64) * 64
+                bucketWeight[bin] = (bucketWeight[bin] ?: 0L) + d.height.toLong()
+            }
+            val domBin = bucketWeight.maxByOrNull { it.value }?.key ?: settings.minPanelWidthPx
+            val minWidthKeep = (domBin * 0.60).toInt().coerceAtLeast(settings.minPanelWidthPx)
+            val survivors = downloaded.filter { d ->
+                val keep = d.width <= 0 || d.width >= minWidthKeep
+                if (!keep) d.file.delete()
+                keep
+            }
+            if (survivors.isNotEmpty()) survivors else downloaded
+        } else {
+            downloaded
+        }
+
+        // Strictly re-index sequentially (001.ext, 002.ext, ...) with ordered timestamps so
+        // every file explorer, gallery, CBZ, PDF, and reader sees exact reading order!
+        val tmpRenamed = kept.mapIndexed { idx, item ->
+            val tmpFile = File(chapterDir, "tmp_seq_${String.format(Locale.US, "%04d", idx + 1)}.${item.ext}")
+            item.file.renameTo(tmpFile)
+            tmpFile to item.ext
+        }
+        val baseTime = System.currentTimeMillis() - (tmpRenamed.size * 1000L)
+        tmpRenamed.forEachIndexed { idx, (tmpFile, ext) ->
+            val finalFile = File(chapterDir, formatZeroPaddedPageName(idx + 1, ext))
+            tmpFile.renameTo(finalFile)
+            finalFile.setLastModified(baseTime + (idx * 1000L))
+        }
+
+        tmpRenamed.size
     }
 
     private suspend fun downloadSinglePanelImage(
@@ -761,7 +889,174 @@ object ComicCrawlerEngine {
     }
 
     /**
-     * Exports all ordered pages of a chapter directly into `Downloads/Clipper/<Series>_<Chapter>/`.
+     * Exports a chapter as a clean paginated `.pdf` vertical manhwa book (zero OOM — decodes
+     * and recycles one panel bitmap at a time!) into `Downloads/Clipper/`.
+     */
+    suspend fun exportChapterAsPdf(
+        context: Context,
+        seriesSlug: String,
+        chapter: OfflineChapterRecord,
+    ): SavedMediaResult = withContext(Dispatchers.IO) {
+        val tempPdf = File(context.cacheDir, "${seriesSlug}_${chapter.folderName}_${System.currentTimeMillis()}.pdf")
+        val pdf = PdfDocument()
+        try {
+            val targetWidth = 900
+            chapter.pageFiles.forEachIndexed { idx, file ->
+                val bmp = decodeBoundedBitmap(file, maxWidth = 1080) ?: return@forEachIndexed
+                try {
+                    val scale = targetWidth.toFloat() / bmp.width.coerceAtLeast(1)
+                    val pageHeight = (bmp.height * scale).toInt().coerceIn(120, 4200)
+                    val pageInfo = PdfDocument.PageInfo.Builder(targetWidth, pageHeight, idx + 1).create()
+                    val page = pdf.startPage(pageInfo)
+                    val dstRect = android.graphics.Rect(0, 0, targetWidth, pageHeight)
+                    page.canvas.drawColor(Color.WHITE)
+                    page.canvas.drawBitmap(bmp, null, dstRect, null)
+                    pdf.finishPage(page)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            FileOutputStream(tempPdf).use { fos -> pdf.writeTo(fos) }
+            MediaStoreSaver.saveFileToGallery(
+                context = context,
+                sourceFile = tempPdf,
+                displayName = "${MediaStoreSaver.sanitizeFileName(seriesSlug)}_${chapter.folderName}.pdf",
+                mimeType = "application/pdf",
+                category = SaveCategory.DOCUMENT,
+            )
+        } finally {
+            pdf.close()
+            tempPdf.delete()
+        }
+    }
+
+    /**
+     * Smart Seam-Merge Export:
+     * Manhwa/Webtoon servers slice long scenes into horizontal tiles (splitting character heads/speech
+     * bubbles across two files). This safely merges consecutive slices into cohesive tall HD strips
+     * (capped at `maxChunkHeightPx = 3600` to NEVER trigger OutOfMemoryError!), then exports them
+     * strictly sequentially into `Downloads/Clipper/<Series>_<Chapter>_Merged/`!
+     */
+    suspend fun exportMergedManhwaPanelsToDownloads(
+        context: Context,
+        seriesSlug: String,
+        chapter: OfflineChapterRecord,
+        maxChunkHeightPx: Int = 3600,
+    ): Int = withContext(Dispatchers.IO) {
+        val subfolder = "${seriesSlug.take(24)}_${chapter.folderName}_Merged"
+        val groups = groupFilesIntoSafeStripChunks(chapter.pageFiles, maxChunkHeightPx)
+        var exportedCount = 0
+        groups.forEachIndexed { chunkIdx, groupFiles ->
+            val mergedFile = File(context.cacheDir, "merged_${System.currentTimeMillis()}_${chunkIdx + 1}.jpg")
+            try {
+                val ok = renderStripChunkToJpeg(groupFiles, mergedFile, targetMaxWidth = 1080)
+                if (ok) {
+                    MediaStoreSaver.saveFileToSubfolder(
+                        context = context,
+                        sourceFile = mergedFile,
+                        subfolderName = subfolder,
+                        displayName = String.format(Locale.US, "page_%03d.jpg", chunkIdx + 1),
+                        mimeType = "image/jpeg",
+                    )
+                    exportedCount++
+                }
+            } finally {
+                mergedFile.delete()
+            }
+        }
+        exportedCount
+    }
+
+    /**
+     * Pure chunking helper that partitions sequential panel files into OOM-safe vertical strip
+     * groups whose combined scaled height never exceeds `maxChunkHeightPx`.
+     */
+    fun groupFilesIntoSafeStripChunks(
+        files: List<File>,
+        maxChunkHeightPx: Int = 3600,
+    ): List<List<File>> {
+        if (files.isEmpty()) return emptyList()
+        val chunks = mutableListOf<List<File>>()
+        var current = mutableListOf<File>()
+        var currentHeight = 0
+
+        for (file in files) {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+            val h = if (opts.outHeight > 0 && opts.outWidth > 0) {
+                val scale = if (opts.outWidth > 1080) 1080f / opts.outWidth else 1f
+                (opts.outHeight * scale).toInt()
+            } else {
+                1200
+            }
+            if (current.isNotEmpty() && currentHeight + h > maxChunkHeightPx) {
+                chunks += current
+                current = mutableListOf()
+                currentHeight = 0
+            }
+            current += file
+            currentHeight += h
+        }
+        if (current.isNotEmpty()) chunks += current
+        return chunks
+    }
+
+    fun renderStripChunkToJpeg(
+        chunkFiles: List<File>,
+        outFile: File,
+        targetMaxWidth: Int = 1080,
+    ): Boolean {
+        if (chunkFiles.isEmpty()) return false
+        val decoded = mutableListOf<Bitmap>()
+        try {
+            chunkFiles.forEach { f ->
+                decodeBoundedBitmap(f, maxWidth = targetMaxWidth)?.let { decoded += it }
+            }
+            if (decoded.isEmpty()) return false
+            val outWidth = decoded.maxOf { it.width }.coerceAtMost(targetMaxWidth)
+            val scaledHeights = decoded.map { bmp ->
+                ((bmp.height.toFloat() * outWidth) / bmp.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
+            }
+            val totalHeight = scaledHeights.sum().coerceAtMost(4800)
+            val canvasBmp = Bitmap.createBitmap(outWidth, totalHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(canvasBmp)
+                canvas.drawColor(Color.WHITE)
+                var y = 0
+                decoded.forEachIndexed { i, bmp ->
+                    val h = scaledHeights[i]
+                    if (y < totalHeight) {
+                        val dst = android.graphics.Rect(0, y, outWidth, (y + h).coerceAtMost(totalHeight))
+                        canvas.drawBitmap(bmp, null, dst, null)
+                        y += h
+                    }
+                }
+                FileOutputStream(outFile).use { fos ->
+                    canvasBmp.compress(Bitmap.CompressFormat.JPEG, 94, fos)
+                }
+                return outFile.exists() && outFile.length() > 0L
+            } finally {
+                canvasBmp.recycle()
+            }
+        } finally {
+            decoded.forEach { it.recycle() }
+        }
+    }
+
+    private fun decodeBoundedBitmap(file: File, maxWidth: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxWidth) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    /**
+     * Exports all ordered pages of a chapter strictly sequentially into `Downloads/Clipper/<Series>_<Chapter>/`.
      */
     suspend fun exportChapterFolderToDownloads(
         context: Context,
@@ -809,13 +1104,17 @@ object ComicCrawlerEngine {
     }
 
     private fun extractBestImgUrl(img: org.jsoup.nodes.Element): String? {
+        // data-url MUST come before src (Webtoons & many manhwa portals keep real full-res panel in data-url
+        // while putting bg_transparency.png inside src!)
         val lazyAttrs = listOf(
-            "data-src", "data-original", "data-lazy-src", "data-url",
+            "data-url", "data-src", "data-original", "data-lazy-src",
             "data-cfsrc", "data-img", "data-full-src", "data-srcset", "srcset", "src",
         )
         for (attr in lazyAttrs) {
             val raw = img.attr(attr).trim()
             if (raw.isBlank() || raw.startsWith("data:image", ignoreCase = true)) continue
+            val lowRaw = raw.lowercase(Locale.US)
+            if (lowRaw.contains("bg_transparency") || lowRaw.contains("blank.gif") || lowRaw.contains("spacer")) continue
             if (attr.contains("srcset", ignoreCase = true)) {
                 val picked = pickLargestFromSrcset(raw)
                 if (!picked.isNullOrBlank()) return resolveRelative(picked, img.baseUri())

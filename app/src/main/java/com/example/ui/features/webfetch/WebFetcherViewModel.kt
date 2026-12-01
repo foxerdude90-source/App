@@ -3,6 +3,7 @@ package com.example.ui.features.webfetch
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.comic.RenderReadinessStatus
 import com.example.core.media.MediaStoreSaver
 import com.example.core.webfetch.DiscoveredWebAsset
 import com.example.core.webfetch.FetchedSourceFile
@@ -22,19 +23,22 @@ import kotlinx.coroutines.withContext
 data class WebFetcherUiState(
     val mode: WebFetchMode = WebFetchMode.URL_CONTENT,
     val urlInput: String = "",
+    val waitForRenderDetector: Boolean = true,
     val isFetching: Boolean = false,
     val progressStage: String = "",
     val progressDone: Int = 0,
     val progressTotal: Int = 0,
+    val renderStatus: RenderReadinessStatus? = null,
     // Mode 1: URL Content Assets
     val pageTitle: String = "",
     val assets: List<DiscoveredWebAsset> = emptyList(),
     val selectedCategory: WebAssetCategory = WebAssetCategory.ALL,
     val isDownloadingAssets: Boolean = false,
-    // Mode 2: Whole Page Offline Vault
+    // Mode 2 & 3: Manhwa Scroll & Whole Page Offline Vault
     val offlineVault: List<OfflinePageSnapshot> = emptyList(),
     val viewingSnapshot: OfflinePageSnapshot? = null,
-    // Mode 3: Fetch Source Code
+    val isExportingSnapshot: Boolean = false,
+    // Mode 4: Fetch Source Code
     val codeFiles: List<FetchedSourceFile> = emptyList(),
     val activeCodeFileIndex: Int = 0,
     val codeSearchQuery: String = "",
@@ -47,6 +51,9 @@ data class WebFetcherUiState(
 
     val selectedAssetCount: Int
         get() = assets.count { it.isSelected }
+
+    val selectedImageAssetCount: Int
+        get() = assets.count { it.isSelected && it.category == WebAssetCategory.IMAGE }
 
     val activeCodeFile: FetchedSourceFile?
         get() = codeFiles.getOrNull(activeCodeFileIndex)
@@ -65,13 +72,17 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectMode(mode: WebFetchMode) {
         _uiState.update { it.copy(mode = mode, errorMessage = null, statusBanner = null) }
-        if (mode == WebFetchMode.WHOLE_PAGE) {
+        if (mode == WebFetchMode.WHOLE_PAGE || mode == WebFetchMode.MANHWA_SCROLL) {
             refreshOfflineVault()
         }
     }
 
     fun updateUrlInput(value: String) {
         _uiState.update { it.copy(urlInput = value, errorMessage = null) }
+    }
+
+    fun setWaitForRenderDetector(enabled: Boolean) {
+        _uiState.update { it.copy(waitForRenderDetector = enabled) }
     }
 
     fun selectCategory(cat: WebAssetCategory) {
@@ -107,6 +118,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
         }
         fetchJob?.cancel()
         val mode = _uiState.value.mode
+        val useDetector = _uiState.value.waitForRenderDetector
 
         fetchJob = viewModelScope.launch {
             _uiState.update {
@@ -115,6 +127,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                     progressStage = "Connecting...",
                     progressDone = 0,
                     progressTotal = 0,
+                    renderStatus = null,
                     errorMessage = null,
                     statusBanner = null,
                 )
@@ -126,6 +139,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                         _uiState.update {
                             it.copy(
                                 isFetching = false,
+                                renderStatus = null,
                                 pageTitle = title,
                                 assets = assets,
                                 selectedCategory = WebAssetCategory.ALL,
@@ -134,10 +148,19 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                         }
                     }
 
-                    WebFetchMode.WHOLE_PAGE -> {
-                        val snapshot = UniversalWebFetcherEngine.fetchWholePageOffline(
+                    WebFetchMode.MANHWA_SCROLL -> {
+                        val snapshot = UniversalWebFetcherEngine.fetchManhwaScrollableOffline(
                             context = getApplication(),
                             rawUrl = raw,
+                            waitForRenderDetector = useDetector,
+                            onRenderStatus = { status ->
+                                _uiState.update { st ->
+                                    st.copy(
+                                        renderStatus = status,
+                                        progressStage = status.stage.label,
+                                    )
+                                }
+                            },
                             onProgress = { stage, done, total ->
                                 _uiState.update { st ->
                                     st.copy(progressStage = stage, progressDone = done, progressTotal = total)
@@ -148,7 +171,37 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                         _uiState.update {
                             it.copy(
                                 isFetching = false,
-                                statusBanner = "Saved complete page \"${snapshot.title}\" (${snapshot.assetCount} local assets) into Offline Vault!",
+                                renderStatus = null,
+                                statusBanner = "Saved Manhwa Scroll \"${snapshot.title}\" (${snapshot.imageFiles.size} verified HD panels). Tap Open Scroll or export .CBZ / .PDF / Merged HD!",
+                            )
+                        }
+                    }
+
+                    WebFetchMode.WHOLE_PAGE -> {
+                        val snapshot = UniversalWebFetcherEngine.fetchWholePageOffline(
+                            context = getApplication(),
+                            rawUrl = raw,
+                            waitForRenderDetector = useDetector,
+                            onRenderStatus = { status ->
+                                _uiState.update { st ->
+                                    st.copy(
+                                        renderStatus = status,
+                                        progressStage = status.stage.label,
+                                    )
+                                }
+                            },
+                            onProgress = { stage, done, total ->
+                                _uiState.update { st ->
+                                    st.copy(progressStage = stage, progressDone = done, progressTotal = total)
+                                }
+                            },
+                        )
+                        refreshOfflineVault()
+                        _uiState.update {
+                            it.copy(
+                                isFetching = false,
+                                renderStatus = null,
+                                statusBanner = "Saved rendered page \"${snapshot.title}\" (${snapshot.assetCount} local assets) into Offline Vault!",
                             )
                         }
                     }
@@ -158,6 +211,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                         _uiState.update {
                             it.copy(
                                 isFetching = false,
+                                renderStatus = null,
                                 pageTitle = title,
                                 codeFiles = files,
                                 activeCodeFileIndex = 0,
@@ -171,6 +225,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update {
                     it.copy(
                         isFetching = false,
+                        renderStatus = null,
                         errorMessage = t.message ?: "Fetch failed.",
                     )
                 }
@@ -178,7 +233,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun downloadSelectedAssets(asZip: Boolean) {
+    fun downloadSelectedAssets(asZip: Boolean, mergeSplitPanels: Boolean = false) {
         val selected = _uiState.value.assets.filter { it.isSelected }
         if (selected.isEmpty() || _uiState.value.isDownloadingAssets) return
         val folderTitle = _uiState.value.pageTitle.ifBlank { "WebAssets" }
@@ -187,6 +242,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     isDownloadingAssets = true,
+                    progressStage = if (mergeSplitPanels) "Downloading & seam-merging HD panels..." else "Downloading selected assets...",
                     progressDone = 0,
                     progressTotal = selected.size,
                     errorMessage = null,
@@ -199,6 +255,7 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                     folderTitle = folderTitle,
                     assets = selected,
                     asZipArchive = asZip,
+                    mergeSplitPanels = mergeSplitPanels,
                     onProgress = { d, t ->
                         _uiState.update { st -> st.copy(progressDone = d, progressTotal = t) }
                     },
@@ -226,12 +283,58 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun exportSnapshotZip(snapshot: OfflinePageSnapshot) {
+        if (_uiState.value.isExportingSnapshot) return
         viewModelScope.launch {
+            _uiState.update { it.copy(isExportingSnapshot = true, errorMessage = null, statusBanner = null) }
             try {
                 val res = UniversalWebFetcherEngine.exportOfflineSnapshotAsZip(getApplication(), snapshot)
-                _uiState.update { it.copy(statusBanner = "Exported offline page ZIP -> ${res.locationLabel}") }
+                _uiState.update { it.copy(isExportingSnapshot = false, statusBanner = "Exported offline page ZIP -> ${res.locationLabel}") }
             } catch (t: Throwable) {
-                _uiState.update { it.copy(errorMessage = "ZIP export failed: ${t.message}") }
+                _uiState.update { it.copy(isExportingSnapshot = false, errorMessage = "ZIP export failed: ${t.message}") }
+            }
+        }
+    }
+
+    fun exportSnapshotCbz(snapshot: OfflinePageSnapshot) {
+        if (_uiState.value.isExportingSnapshot) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingSnapshot = true, errorMessage = null, statusBanner = null) }
+            try {
+                val res = UniversalWebFetcherEngine.exportSnapshotAsCbz(getApplication(), snapshot)
+                _uiState.update { it.copy(isExportingSnapshot = false, statusBanner = "Exported .CBZ comic archive -> ${res.locationLabel}") }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isExportingSnapshot = false, errorMessage = "CBZ export failed: ${t.message}") }
+            }
+        }
+    }
+
+    fun exportSnapshotPdf(snapshot: OfflinePageSnapshot) {
+        if (_uiState.value.isExportingSnapshot) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingSnapshot = true, errorMessage = null, statusBanner = null) }
+            try {
+                val res = UniversalWebFetcherEngine.exportSnapshotAsPdf(getApplication(), snapshot)
+                _uiState.update { it.copy(isExportingSnapshot = false, statusBanner = "Exported .PDF comic book -> ${res.locationLabel}") }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isExportingSnapshot = false, errorMessage = "PDF export failed: ${t.message}") }
+            }
+        }
+    }
+
+    fun exportSnapshotMergedHd(snapshot: OfflinePageSnapshot) {
+        if (_uiState.value.isExportingSnapshot) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingSnapshot = true, errorMessage = null, statusBanner = null) }
+            try {
+                val count = UniversalWebFetcherEngine.exportSnapshotMergedHdPanels(getApplication(), snapshot)
+                _uiState.update {
+                    it.copy(
+                        isExportingSnapshot = false,
+                        statusBanner = "Exported $count seam-merged HD manhwa page(s) (no half-cut faces!) into Downloads/Clipper/",
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(isExportingSnapshot = false, errorMessage = "Merged HD export failed: ${t.message}") }
             }
         }
     }

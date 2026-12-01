@@ -13,7 +13,9 @@ import com.example.core.comic.CrawlerSettings
 import com.example.core.comic.DiscoveredSeries
 import com.example.core.comic.OfflineChapterRecord
 import com.example.core.comic.OfflineSeriesRecord
+import com.example.core.comic.RenderReadinessStatus
 import com.example.core.comic.ScrapedPanelImage
+import com.example.core.comic.VisualMeasuredImage
 import com.example.core.comic.WebViewDomExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +53,7 @@ data class ComicScraperUiState(
     val settings: CrawlerSettings = CrawlerSettings(),
     // Discovery
     val isScanning: Boolean = false,
+    val renderStatus: RenderReadinessStatus? = null,
     val discoveredSeries: DiscoveredSeries? = null,
     val rangeFromInput: String = "",
     val rangeToInput: String = "",
@@ -190,10 +193,11 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
                     statusBanner = null,
                 )
             }
-            appendLog("Scanning URL in ${mode.label} mode...")
+            appendLog("Scanning URL with Render Readiness Detector (${mode.label})...")
             try {
                 val url = ComicCrawlerEngine.normalizeUrl(raw)
                 val (finalUrl, html, _) = fetchPageHtml(url, referer = null, settings = settings)
+                _uiState.update { it.copy(renderStatus = null) }
 
                 // Check existing downloaded.txt resume state if this series was crawled before
                 val initialProbe = ComicCrawlerEngine.discoverSeriesFromHtml(
@@ -342,7 +346,7 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
                     }
 
                     try {
-                        val (resolvedUrl, html, visualUrls) = fetchPageHtml(
+                        val (resolvedUrl, html, measuredImgs) = fetchPageHtml(
                             url = chapter.url,
                             referer = series.sourceUrl,
                             settings = settings,
@@ -352,18 +356,22 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
                             pageUrl = resolvedUrl,
                             customCssSelector = settings.customCssSelector,
                         )
-                        val panels = if (visualUrls.isNotEmpty() && domPanels.size < visualUrls.size) {
-                            visualUrls.mapIndexed { i, imgUrl ->
-                                ScrapedPanelImage(
-                                    orderIndex = i + 1,
-                                    url = imgUrl,
-                                    refererUrl = resolvedUrl,
-                                    extension = imgUrl.substringBefore("?").substringAfterLast('.', "jpg"),
-                                )
-                            }
+                        val measuredPanels = if (measuredImgs.isNotEmpty()) {
+                            ComicCrawlerEngine.filterMeasuredPanelsByDominantWidth(
+                                measured = measuredImgs,
+                                pageUrl = resolvedUrl,
+                                minWidthPx = settings.minPanelWidthPx,
+                            )
                         } else {
-                            domPanels
+                            emptyList()
                         }
+                        val panels = when {
+                            settings.customCssSelector.isNotBlank() && domPanels.isNotEmpty() -> domPanels
+                            measuredPanels.size >= 2 -> measuredPanels
+                            domPanels.isNotEmpty() -> domPanels
+                            else -> measuredPanels
+                        }
+                        _uiState.update { it.copy(renderStatus = null) }
 
                         if (panels.isEmpty()) {
                             throw IllegalStateException("0 panel images detected (try enabling JS WebView Render Engine or a CSS selector).")
@@ -484,7 +492,7 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
                     pageIndex++
                     _uiState.update { it.copy(currentChapterLabel = "Site Page $pageIndex / $maxPages") }
 
-                    val (resolvedUrl, html, visualUrls) = fetchPageHtml(currentUrl, referer = null, settings = settings)
+                    val (resolvedUrl, html, measuredImgs) = fetchPageHtml(currentUrl, referer = null, settings = settings)
                     if (seriesDir == null) {
                         val probe = ComicCrawlerEngine.discoverSeriesFromHtml(html, resolvedUrl)
                         seriesDir = ComicCrawlerEngine.getSeriesDir(getApplication(), probe.seriesSlug)
@@ -494,12 +502,18 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
                     }
 
                     val folderName = ComicCrawlerEngine.formatChapterFolderName(pageIndex.toDouble(), pageIndex)
-                    val panels = ComicCrawlerEngine.extractOrderedPanelImagesFromHtml(html, resolvedUrl, settings.customCssSelector)
-                        .ifEmpty {
-                            visualUrls.mapIndexed { idx, u ->
-                                ScrapedPanelImage(idx + 1, u, resolvedUrl, u.substringBefore("?").substringAfterLast('.', "jpg"))
-                            }
-                        }
+                    val measuredPanels = ComicCrawlerEngine.filterMeasuredPanelsByDominantWidth(
+                        measured = measuredImgs,
+                        pageUrl = resolvedUrl,
+                        minWidthPx = settings.minPanelWidthPx,
+                    )
+                    val panels = if (measuredPanels.size >= 2 && settings.customCssSelector.isBlank()) {
+                        measuredPanels
+                    } else {
+                        ComicCrawlerEngine.extractOrderedPanelImagesFromHtml(html, resolvedUrl, settings.customCssSelector)
+                            .ifEmpty { measuredPanels }
+                    }
+                    _uiState.update { it.copy(renderStatus = null) }
 
                     appendLog("Page $pageIndex: Found ${panels.size} ordered image(s).")
                     val savedCount = ComicCrawlerEngine.downloadChapterPanels(
@@ -584,9 +598,37 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             try {
                 val res = ComicCrawlerEngine.exportChapterAsCbz(getApplication(), series.seriesSlug, chapter)
-                _uiState.update { it.copy(statusBanner = "Exported CBZ archive to ${res.locationLabel}") }
+                _uiState.update { it.copy(statusBanner = "Exported CBZ comic archive -> ${res.locationLabel}") }
             } catch (t: Throwable) {
                 _uiState.update { it.copy(errorMessage = "CBZ export failed: ${t.message}") }
+            }
+        }
+    }
+
+    fun exportChapterPdf(series: OfflineSeriesRecord, chapter: OfflineChapterRecord) {
+        viewModelScope.launch {
+            try {
+                _uiState.update { it.copy(statusBanner = "Building vertical manhwa PDF for ${chapter.displayTitle}...") }
+                val res = ComicCrawlerEngine.exportChapterAsPdf(getApplication(), series.seriesSlug, chapter)
+                _uiState.update { it.copy(statusBanner = "Exported PDF book -> ${res.locationLabel}") }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(errorMessage = "PDF export failed: ${t.message}") }
+            }
+        }
+    }
+
+    fun exportChapterMergedPanels(series: OfflineSeriesRecord, chapter: OfflineChapterRecord) {
+        viewModelScope.launch {
+            try {
+                _uiState.update { it.copy(statusBanner = "Seam-merging split panels into full HD pages...") }
+                val count = ComicCrawlerEngine.exportMergedManhwaPanelsToDownloads(getApplication(), series.seriesSlug, chapter)
+                _uiState.update {
+                    it.copy(
+                        statusBanner = "Saved $count seam-merged HD manhwa pages (no half-cut faces!) -> Downloads/Clipper/${series.seriesSlug.take(24)}_${chapter.folderName}_Merged/",
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update { it.copy(errorMessage = "Merged export failed: ${t.message}") }
             }
         }
     }
@@ -595,7 +637,7 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             try {
                 val count = ComicCrawlerEngine.exportChapterFolderToDownloads(getApplication(), series.seriesSlug, chapter)
-                _uiState.update { it.copy(statusBanner = "Exported $count ordered images to Downloads/Clipper/${series.seriesSlug.take(28)}_${chapter.folderName}/") }
+                _uiState.update { it.copy(statusBanner = "Exported $count ordered images -> Downloads/Clipper/${series.seriesSlug.take(28)}_${chapter.folderName}/") }
             } catch (t: Throwable) {
                 _uiState.update { it.copy(errorMessage = "Folder export failed: ${t.message}") }
             }
@@ -616,14 +658,22 @@ class ComicScraperViewModel(application: Application) : AndroidViewModel(applica
         url: String,
         referer: String?,
         settings: CrawlerSettings,
-    ): Triple<String, String, List<String>> {
-        if (settings.useJsWebViewEngine) {
-            appendLog("Rendering JS DOM via WebView for $url...")
-            val rendered = WebViewDomExtractor.renderAndExtract(getApplication(), url)
+    ): Triple<String, String, List<VisualMeasuredImage>> {
+        if (settings.useJsWebViewEngine || settings.waitForRenderDetector) {
+            appendLog("Render Detector: loading & waiting for full panel hydration on $url...")
+            val rendered = WebViewDomExtractor.renderAndExtract(
+                context = getApplication(),
+                url = url,
+                timeoutMs = 32_000L,
+                onStatusUpdate = { status ->
+                    _uiState.update { it.copy(renderStatus = status) }
+                },
+            )
             if (rendered != null && rendered.renderedHtml.isNotBlank()) {
-                return Triple(rendered.finalUrl, rendered.renderedHtml, rendered.orderedVisualImageUrls)
+                appendLog("Render Detector READY: ${rendered.finalStatus.loadedHighResImages} high-res panels verified.")
+                return Triple(rendered.finalUrl, rendered.renderedHtml, rendered.measuredImages)
             }
-            appendLog("WebView timeout — falling back to direct HTTP fetch.")
+            appendLog("Render Detector timeout — falling back to direct HTTP fetch.")
         }
         val (finalUrl, html) = ComicCrawlerEngine.fetchHtmlWithRetry(url, referer, settings.maxRetries)
         return Triple(finalUrl, html, emptyList())

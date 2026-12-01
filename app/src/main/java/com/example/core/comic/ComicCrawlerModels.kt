@@ -61,14 +61,24 @@ data class ScrapedPanelImage(
     val extension: String,
 )
 
+enum class ComicExportFormat(val label: String, val extension: String) {
+    SEAMLESS_READER("Offline Reader", "vault"),
+    CBZ_ARCHIVE("CBZ Comic Book", "cbz"),
+    PDF_BOOK("PDF Manhwa Book", "pdf"),
+    MERGED_GALLERY("Merged HD Panels", "jpg"),
+    RAW_ORDERED_FOLDER("Raw Ordered Folder", "dir"),
+}
+
 data class CrawlerSettings(
     val minChapterDelaySec: Int = 2,
     val maxChapterDelaySec: Int = 5,
     val pageConcurrency: Int = 2,
     val maxRetries: Int = 3,
-    val minImageBytes: Int = 5_000,
+    val minImageBytes: Int = 8_000,
+    val minPanelWidthPx: Int = 300,
     val sortOrder: ChapterSortOrder = ChapterSortOrder.ASCENDING_CH1_FIRST,
-    val useJsWebViewEngine: Boolean = false,
+    val useJsWebViewEngine: Boolean = true,
+    val waitForRenderDetector: Boolean = true,
     val customCssSelector: String = "",
     val paginationMaxPages: Int = 10,
 )

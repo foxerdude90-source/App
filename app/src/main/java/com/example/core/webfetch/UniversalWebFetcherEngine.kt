@@ -2,6 +2,11 @@ package com.example.core.webfetch
 
 import android.content.Context
 import android.os.Environment
+import com.example.core.comic.ComicCrawlerEngine
+import com.example.core.comic.CrawlerSettings
+import com.example.core.comic.OfflineChapterRecord
+import com.example.core.comic.RenderReadinessStatus
+import com.example.core.comic.WebViewDomExtractor
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
@@ -28,7 +33,8 @@ import java.util.zip.ZipOutputStream
 
 enum class WebFetchMode(val label: String, val subtitle: String) {
     URL_CONTENT("URL Content", "Extract 3D models (.glb/.obj/.fbx/.stl), images, videos, audio, docs & archives"),
-    WHOLE_PAGE("Whole Page", "Download full rendered page + all images/CSS/media into Offline Vault & ZIP"),
+    MANHWA_SCROLL("Manhwa Scroll", "Wait for full render, filter HD panels only & save as seamless scrollable manhwa / CBZ / PDF"),
+    WHOLE_PAGE("Whole Page", "Wait for full page render & download complete offline page + all local assets"),
     SOURCE_CODE("Fetch Code", "Inspect & save HTML, CSS, JavaScript, JSON-LD & inline scripts"),
 }
 
@@ -73,6 +79,7 @@ data class OfflinePageSnapshot(
     val imageFiles: List<File>,
     val totalBytes: Long,
     val savedAtMs: Long,
+    val isManhwaScroll: Boolean = false,
 )
 
 /**
@@ -235,12 +242,15 @@ object UniversalWebFetcherEngine {
             register(el.attr("abs:src").ifBlank { el.attr("src") }, hint)
         }
 
-        // 4. Images (respecting lazy-load attributes in DOM order)
+        // 4. Images (respecting lazy-load attributes in DOM order, prioritizing data-url)
         doc.select("img").forEach { img ->
-            val attrs = listOf("data-src", "data-original", "data-lazy-src", "data-url", "src")
+            val attrs = listOf("data-url", "data-src", "data-original", "data-lazy-src", "src")
             for (attr in attrs) {
                 val v = img.attr(attr).trim()
-                if (v.isNotBlank() && !v.startsWith("data:")) {
+                val low = v.lowercase(Locale.US)
+                if (v.isNotBlank() && !v.startsWith("data:") &&
+                    !low.contains("bg_transparency") && !low.contains("blank.gif")
+                ) {
                     register(img.attr("abs:$attr").ifBlank { v }, WebAssetCategory.IMAGE)
                     break
                 }
@@ -276,11 +286,12 @@ object UniversalWebFetcherEngine {
         folderTitle: String,
         assets: List<DiscoveredWebAsset>,
         asZipArchive: Boolean,
+        mergeSplitPanels: Boolean = false,
         onProgress: (done: Int, total: Int) -> Unit,
     ): String = withContext(Dispatchers.IO) {
         val safeFolder = MediaStoreSaver.sanitizeFileName(folderTitle).take(36).ifBlank { "WebAssets" }
         val tempDir = File(context.cacheDir, "webfetch_${System.currentTimeMillis()}").apply { mkdirs() }
-        val downloadedFiles = mutableListOf<Pair<File, String>>()
+        val downloadedPairs = mutableListOf<Triple<Int, File, String>>()
         try {
             val sem = Semaphore(3)
             var completed = 0
@@ -293,7 +304,7 @@ object UniversalWebFetcherEngine {
                             synchronized(lock) {
                                 completed++
                                 if (file != null) {
-                                    downloadedFiles += file to asset.mimeType.ifBlank { guessMime(asset.extension) }
+                                    downloadedPairs += Triple(idx, file, asset.mimeType.ifBlank { guessMime(asset.extension) })
                                 }
                                 onProgress(completed, assets.size)
                             }
@@ -302,15 +313,41 @@ object UniversalWebFetcherEngine {
                 }.awaitAll()
             }
 
-            if (downloadedFiles.isEmpty()) {
+            // Sort strictly by original DOM order so Android Gallery never scrambles page sequence!
+            val orderedFiles = downloadedPairs.sortedBy { it.first }
+            if (orderedFiles.isEmpty()) {
                 throw IllegalStateException("No selected files could be downloaded (remote server blocked or returned empty).")
+            }
+
+            if (mergeSplitPanels) {
+                val imageFiles = orderedFiles.filter { it.third.startsWith("image/") }.map { it.second }
+                if (imageFiles.isEmpty()) {
+                    throw IllegalStateException("Select image files to seam-merge split panels.")
+                }
+                val groups = ComicCrawlerEngine.groupFilesIntoSafeStripChunks(imageFiles, maxChunkHeightPx = 3600)
+                val mergedSubfolder = "${safeFolder}_Merged"
+                var savedMerged = 0
+                groups.forEachIndexed { chunkIdx, group ->
+                    val mergedOut = File(tempDir, "merged_${String.format(Locale.US, "%03d", chunkIdx + 1)}.jpg")
+                    if (ComicCrawlerEngine.renderStripChunkToJpeg(group, mergedOut, targetMaxWidth = 1080)) {
+                        MediaStoreSaver.saveFileToSubfolder(
+                            context = context,
+                            sourceFile = mergedOut,
+                            subfolderName = mergedSubfolder,
+                            displayName = String.format(Locale.US, "page_%03d.jpg", chunkIdx + 1),
+                            mimeType = "image/jpeg",
+                        )
+                        savedMerged++
+                    }
+                }
+                return@withContext "Saved $savedMerged seam-merged HD strip pages (no half-cut faces!) -> Downloads/Clipper/$mergedSubfolder/"
             }
 
             if (asZipArchive) {
                 val zipFile = File(context.cacheDir, "${safeFolder}_${System.currentTimeMillis()}.zip")
                 try {
                     ZipOutputStream(BufferedOutputStream(FileOutputStream(zipFile))).use { zos ->
-                        downloadedFiles.forEach { (f, _) ->
+                        orderedFiles.forEach { (_, f, _) ->
                             zos.putNextEntry(ZipEntry(f.name))
                             FileInputStream(f).use { fis -> fis.copyTo(zos, 32 * 1024) }
                             zos.closeEntry()
@@ -323,12 +360,12 @@ object UniversalWebFetcherEngine {
                         mimeType = "application/zip",
                         category = SaveCategory.DOCUMENT,
                     )
-                    "Saved ${downloadedFiles.size} file(s) as ZIP -> ${saved.locationLabel}"
+                    "Saved ${orderedFiles.size} file(s) as ZIP -> ${saved.locationLabel}"
                 } finally {
                     zipFile.delete()
                 }
             } else {
-                downloadedFiles.forEach { (f, mime) ->
+                orderedFiles.forEach { (_, f, mime) ->
                     MediaStoreSaver.saveFileToSubfolder(
                         context = context,
                         sourceFile = f,
@@ -337,7 +374,7 @@ object UniversalWebFetcherEngine {
                         mimeType = mime,
                     )
                 }
-                "Saved ${downloadedFiles.size} file(s) -> Downloads/Clipper/$safeFolder/"
+                "Saved ${orderedFiles.size} ordered file(s) -> Downloads/Clipper/$safeFolder/"
             }
         } finally {
             tempDir.deleteRecursively()
@@ -345,26 +382,174 @@ object UniversalWebFetcherEngine {
     }
 
     /**
-     * Mode 2: Fetches the WHOLE PAGE + all images, CSS stylesheets, and JS assets at once,
-     * rewrites HTML references to local relative paths (`assets/...`), and saves into the
-     * Offline Vault so it opens instantly offline with zero slow loading.
+     * Mode 2 (NEW): Manhwa Scrollable Format — waits for the Page Render Readiness Detector to verify
+     * ALL high-res panels rendered, filters out tiny character thumbnails via dominant-width clustering,
+     * downloads panels in exact vertical order (`001.jpg`, `002.jpg`...), generates a crisp zero-gap
+     * vertical HTML + native Manhwa Scroll Vault entry ready for instant scrolling, CBZ, PDF, or Merged HD export!
+     */
+    suspend fun fetchManhwaScrollableOffline(
+        context: Context,
+        rawUrl: String,
+        waitForRenderDetector: Boolean = true,
+        onRenderStatus: (RenderReadinessStatus) -> Unit = {},
+        onProgress: (stage: String, done: Int, total: Int) -> Unit,
+    ): OfflinePageSnapshot = withContext(Dispatchers.IO) {
+        val url = normalizeUrl(rawUrl)
+        var finalUrl = url
+        var html = ""
+        var measuredImages = emptyList<com.example.core.comic.VisualMeasuredImage>()
+
+        if (waitForRenderDetector) {
+            onProgress("Render Detector: waiting for full manhwa page hydration...", 0, 1)
+            val rendered = WebViewDomExtractor.renderAndExtract(
+                context = context,
+                url = url,
+                timeoutMs = 34_000L,
+                onStatusUpdate = onRenderStatus,
+            )
+            if (rendered != null && rendered.renderedHtml.isNotBlank()) {
+                finalUrl = rendered.finalUrl
+                html = rendered.renderedHtml
+                measuredImages = rendered.measuredImages
+            }
+        }
+
+        if (html.isBlank()) {
+            onProgress("Fetching page HTML...", 0, 1)
+            val (resolved, body) = ComicCrawlerEngine.fetchHtmlWithRetry(url, referer = null, maxRetries = 3)
+            finalUrl = resolved
+            html = body
+        }
+
+        val doc = Jsoup.parse(html, finalUrl)
+        val pageTitle = doc.title().trim().ifBlank {
+            runCatching { URI(finalUrl).host.orEmpty() }.getOrDefault("Manhwa_Chapter")
+        }
+
+        val measuredPanels = ComicCrawlerEngine.filterMeasuredPanelsByDominantWidth(
+            measured = measuredImages,
+            pageUrl = finalUrl,
+            minWidthPx = 300,
+        )
+        val domPanels = ComicCrawlerEngine.extractOrderedPanelImagesFromHtml(html, finalUrl)
+        val panels = if (measuredPanels.size >= 2) measuredPanels else domPanels.ifEmpty { measuredPanels }
+        if (panels.isEmpty()) {
+            throw IllegalStateException("No high-res manhwa panels detected on this URL.")
+        }
+
+        val snapshotId = "manhwa_${MediaStoreSaver.sanitizeFileName(pageTitle).take(28)}_${System.currentTimeMillis()}"
+        val snapshotDir = File(getVaultRootDir(context), snapshotId).apply { mkdirs() }
+        val assetsDir = File(snapshotDir, "assets").apply { mkdirs() }
+
+        onProgress("Downloading ${panels.size} verified HD panels in exact order...", 0, panels.size)
+        val savedCount = ComicCrawlerEngine.downloadChapterPanels(
+            chapterDir = assetsDir,
+            panels = panels,
+            settings = CrawlerSettings(minPanelWidthPx = 300, minImageBytes = 8_000, pageConcurrency = 2),
+            onPanelProgress = { done, total ->
+                onProgress("Downloading HD panels ($done/$total)...", done, total)
+            },
+        )
+        if (savedCount == 0) {
+            snapshotDir.deleteRecursively()
+            throw IllegalStateException("All detected panels were blocked or too small.")
+        }
+
+        val savedImages = assetsDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L }
+            ?.sortedBy { it.name }
+            ?: emptyList()
+
+        // Generate a crystal-clear zero-gap vertical manhwa HTML so both offline WebView AND exported ZIP work cleanly!
+        val imgTags = savedImages.joinToString("\n") { f ->
+            """<img src="assets/${f.name}" alt="Panel" style="display:block;width:100%;height:auto;margin:0;padding:0;border:0;" />"""
+        }
+        val cleanManhwaHtml = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+              <title>${pageTitle.replace("<", "&lt;")}</title>
+              <style>
+                html, body { margin:0; padding:0; background:#0b0c10; overflow-x:hidden; }
+                .strip { max-width:900px; margin:0 auto; font-size:0; line-height:0; }
+                .strip img { display:block; width:100%; height:auto; margin:0; padding:0; opacity:1 !important; }
+              </style>
+            </head>
+            <body><div class="strip">$imgTags</div></body>
+            </html>
+        """.trimIndent()
+        val indexFile = File(snapshotDir, "index.html")
+        indexFile.writeText(cleanManhwaHtml, Charsets.UTF_8)
+
+        val totalBytes = snapshotDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val meta = JSONObject().apply {
+            put("id", snapshotId)
+            put("title", pageTitle)
+            put("sourceUrl", finalUrl)
+            put("assetCount", savedImages.size)
+            put("isManhwaScroll", true)
+            put("savedAtMs", System.currentTimeMillis())
+        }
+        File(snapshotDir, "snapshot_meta.json").writeText(meta.toString(2), Charsets.UTF_8)
+
+        OfflinePageSnapshot(
+            id = snapshotId,
+            title = pageTitle,
+            sourceUrl = finalUrl,
+            snapshotDir = snapshotDir,
+            indexHtmlFile = indexFile,
+            assetCount = savedImages.size,
+            imageFiles = savedImages,
+            totalBytes = totalBytes,
+            savedAtMs = System.currentTimeMillis(),
+            isManhwaScroll = true,
+        )
+    }
+
+    /**
+     * Mode 3: Fetches the WHOLE PAGE + all images & CSS stylesheets AFTER running the Page Render
+     * Readiness Detector (so JS-rendered sites never save blank white!), rewrites HTML references to
+     * local relative paths (`assets/...`), strips dead offline scripts/opacity-0 hides, and saves into Offline Vault.
      */
     suspend fun fetchWholePageOffline(
         context: Context,
         rawUrl: String,
+        waitForRenderDetector: Boolean = true,
+        onRenderStatus: (RenderReadinessStatus) -> Unit = {},
         onProgress: (stage: String, done: Int, total: Int) -> Unit,
     ): OfflinePageSnapshot = withContext(Dispatchers.IO) {
         val url = normalizeUrl(rawUrl)
-        onProgress("Fetching webpage HTML...", 0, 1)
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .build()
+        var finalUrl = url
+        var html = ""
 
-        val (finalUrl, html) = client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching $url")
-            resp.request.url.toString() to resp.body?.string().orEmpty()
+        if (waitForRenderDetector) {
+            onProgress("Render Detector: waiting for webpage to finish rendering...", 0, 1)
+            val rendered = WebViewDomExtractor.renderAndExtract(
+                context = context,
+                url = url,
+                timeoutMs = 34_000L,
+                onStatusUpdate = onRenderStatus,
+            )
+            if (rendered != null && rendered.renderedHtml.isNotBlank()) {
+                finalUrl = rendered.finalUrl
+                html = rendered.renderedHtml
+            }
+        }
+
+        if (html.isBlank()) {
+            onProgress("Fetching webpage HTML...", 0, 1)
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching $url")
+                finalUrl = resp.request.url.toString()
+                html = resp.body?.string().orEmpty()
+            }
         }
 
         val doc = Jsoup.parse(html, finalUrl)
@@ -462,6 +647,10 @@ object UniversalWebFetcherEngine {
 
     /**
      * Pure deterministic HTML relative-path rewriter for offline snapshots (unit-tested).
+     * Fixes blank-white pages by:
+     * 1. Removing `<base>` tags and `<script>` / `<noscript>` blocks that hide or blank out content offline.
+     * 2. Rewriting every downloaded stylesheet and lazy-loaded image (`data-url`, `data-src`, etc.) to local `assets/...`.
+     * 3. Injecting high-specificity visibility rules so opacity:0 / lazy-placeholder CSS never hides offline panels!
      */
     fun rewriteHtmlForOfflineSnapshot(
         html: String,
@@ -469,8 +658,8 @@ object UniversalWebFetcherEngine {
         urlToRelativePath: Map<String, String>,
     ): String {
         val doc = Jsoup.parse(html, baseUrl)
-        // Remove <base> tags that would break local relative file:// resolution
-        doc.select("base").remove()
+        // Remove <base> and <script> tags so offline viewer never blanks out or runs dead SPA bootstraps
+        doc.select("base, script, iframe").remove()
 
         doc.select("link[rel=stylesheet][href]").forEach { link ->
             val abs = link.attr("abs:href").trim()
@@ -486,16 +675,24 @@ object UniversalWebFetcherEngine {
             if (local != null) {
                 img.attr("src", local)
                 img.removeAttr("srcset")
+                img.removeAttr("data-url")
                 img.removeAttr("data-src")
                 img.removeAttr("data-original")
                 img.removeAttr("data-lazy-src")
                 img.removeAttr("loading")
+                img.attr("style", "opacity:1 !important;visibility:visible !important;display:block !important;max-width:100% !important;height:auto !important;")
             }
         }
 
-        // Inject clean mobile responsive polish so offline pages always fit screen cleanly
+        // Inject clean offline-visibility CSS so lazy-load / JS-gated wrappers are NEVER stuck blank white!
         doc.head()?.append(
-            "<style>img{max-width:100%!important;height:auto!important;}body{overflow-x:hidden!important;}</style>"
+            """
+            <style>
+              html, body { overflow-x: hidden !important; overflow-y: auto !important; height: auto !important; opacity: 1 !important; visibility: visible !important; }
+              img { opacity: 1 !important; visibility: visible !important; display: block !important; max-width: 100% !important; height: auto !important; }
+              #_imageList, .viewer_lst, .viewer_img, #readerarea, .reading-content, .chapter-content { display: block !important; opacity: 1 !important; visibility: visible !important; height: auto !important; }
+            </style>
+            """.trimIndent()
         )
         return doc.outerHtml()
     }
@@ -597,9 +794,13 @@ object UniversalWebFetcherEngine {
             val title = meta?.optString("title").takeIf { !it.isNullOrBlank() } ?: dir.name
             val sourceUrl = meta?.optString("sourceUrl").orEmpty()
             val savedAt = meta?.optLong("savedAtMs", dir.lastModified()) ?: dir.lastModified()
+            val isManhwa = meta?.optBoolean("isManhwaScroll", false) ?: dir.name.startsWith("manhwa_")
             val assetsDir = File(dir, "assets")
             val imgs = assetsDir.listFiles()
-                ?.filter { it.isFile && it.name.startsWith("img_") && it.length() > 1500L }
+                ?.filter { f ->
+                    f.isFile && f.length() > 1500L &&
+                        (f.extension.lowercase(Locale.US) in imageExts)
+                }
                 ?.sortedBy { it.name }
                 ?: emptyList()
             val allFiles = dir.walkTopDown().filter { it.isFile }.toList()
@@ -613,8 +814,39 @@ object UniversalWebFetcherEngine {
                 imageFiles = imgs,
                 totalBytes = allFiles.sumOf { it.length() },
                 savedAtMs = savedAt,
+                isManhwaScroll = isManhwa,
             )
         }
+    }
+
+    suspend fun exportSnapshotAsCbz(context: Context, snapshot: OfflinePageSnapshot): SavedMediaResult {
+        val ch = OfflineChapterRecord(
+            folderName = "Manhwa",
+            displayTitle = snapshot.title,
+            chapterDir = File(snapshot.snapshotDir, "assets"),
+            pageFiles = snapshot.imageFiles,
+        )
+        return ComicCrawlerEngine.exportChapterAsCbz(context, snapshot.title, ch)
+    }
+
+    suspend fun exportSnapshotAsPdf(context: Context, snapshot: OfflinePageSnapshot): SavedMediaResult {
+        val ch = OfflineChapterRecord(
+            folderName = "Manhwa",
+            displayTitle = snapshot.title,
+            chapterDir = File(snapshot.snapshotDir, "assets"),
+            pageFiles = snapshot.imageFiles,
+        )
+        return ComicCrawlerEngine.exportChapterAsPdf(context, snapshot.title, ch)
+    }
+
+    suspend fun exportSnapshotMergedHdPanels(context: Context, snapshot: OfflinePageSnapshot): Int {
+        val ch = OfflineChapterRecord(
+            folderName = "Manhwa",
+            displayTitle = snapshot.title,
+            chapterDir = File(snapshot.snapshotDir, "assets"),
+            pageFiles = snapshot.imageFiles,
+        )
+        return ComicCrawlerEngine.exportMergedManhwaPanelsToDownloads(context, snapshot.title, ch)
     }
 
     suspend fun exportOfflineSnapshotAsZip(
@@ -671,10 +903,11 @@ object UniversalWebFetcherEngine {
     }
 
     private fun extractBestLazyImageUrl(img: org.jsoup.nodes.Element): String? {
-        val attrs = listOf("data-src", "data-original", "data-lazy-src", "data-url", "src")
+        val attrs = listOf("data-url", "data-src", "data-original", "data-lazy-src", "src")
         for (attr in attrs) {
             val raw = img.attr(attr).trim()
-            if (raw.isBlank() || raw.startsWith("data:")) continue
+            val low = raw.lowercase(Locale.US)
+            if (raw.isBlank() || low.startsWith("data:") || low.contains("bg_transparency") || low.contains("blank.gif")) continue
             val abs = img.attr("abs:$attr").trim().ifBlank { resolveUrl(raw, img.baseUri()).orEmpty() }
             if (abs.startsWith("http")) return abs
         }

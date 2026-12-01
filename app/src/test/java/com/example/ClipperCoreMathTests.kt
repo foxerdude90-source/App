@@ -1623,6 +1623,73 @@ class ClipperCoreMathTests {
         assertTrue(rewritten.contains("assets/style_001.css"))
         assertTrue(rewritten.contains("assets/img_001.webp"))
     }
+
+    @Test
+    fun manhwaRenderDetectorAndOfflineFix_filtersCharacterThumbnailsAndRemovesBlankWhiteTraps() {
+        // 1. Dominant-width strip clustering rejects 160x160 character thumbnails & preserves exact vertical topY order
+        val measured = listOf(
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/icon_heart.png", 48, 48, 10f, 0),
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/ep1_panel_02.jpg", 800, 1280, 1400f, 2),
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/ep1_panel_01.jpg", 800, 1280, 120f, 1),
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/ep1_panel_03.jpg", 800, 1100, 2680f, 3),
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/char_thumb_ep3.jpg", 160, 160, 4200f, 4),
+            com.example.core.comic.VisualMeasuredImage("https://cdn.webtoon.example/char_thumb_ep4.jpg", 160, 160, 4200f, 5),
+        )
+        val filtered = com.example.core.comic.ComicCrawlerEngine.filterMeasuredPanelsByDominantWidth(
+            measured = measured,
+            pageUrl = "https://m.webtoons.com/en/fantasy/test/ep-1/viewer",
+            minWidthPx = 300,
+        )
+        assertEquals(3, filtered.size)
+        assertEquals("https://cdn.webtoon.example/ep1_panel_01.jpg", filtered[0].url)
+        assertEquals("https://cdn.webtoon.example/ep1_panel_02.jpg", filtered[1].url)
+        assertEquals("https://cdn.webtoon.example/ep1_panel_03.jpg", filtered[2].url)
+
+        // 2. Webtoons-style #_imageList with bg_transparency placeholder + episode_lst character thumbnails
+        val webtoonHtml = """
+            <html><body>
+              <div id="_imageList">
+                <img src="https://webtoon-phinf.example/bg_transparency.png" data-url="https://webtoon-phinf.example/ep1/001.jpg?type=q90" />
+                <img src="https://webtoon-phinf.example/bg_transparency.png" data-url="https://webtoon-phinf.example/ep1/002.jpg?type=q90" />
+              </div>
+              <div class="episode_lst">
+                <img src="https://webtoon-phinf.example/thumbs/ep3_char.jpg" />
+                <img src="https://webtoon-phinf.example/thumbs/ep4_char.jpg" />
+              </div>
+            </body></html>
+        """.trimIndent()
+        val extracted = com.example.core.comic.ComicCrawlerEngine.extractOrderedPanelImagesFromHtml(
+            html = webtoonHtml,
+            pageUrl = "https://m.webtoons.com/en/fantasy/test/ep-1/viewer",
+        )
+        assertEquals(2, extracted.size)
+        assertEquals("https://webtoon-phinf.example/ep1/001.jpg?type=q90", extracted[0].url)
+        assertEquals("https://webtoon-phinf.example/ep1/002.jpg?type=q90", extracted[1].url)
+
+        // 3. Offline HTML rewriter strips <script>/<base> and forces opacity:1 visibility so offline pages never go blank white
+        val jsGatedHtml = """
+            <html><head>
+              <base href="https://m.webtoons.com/">
+              <script>document.body.style.opacity = 0;</script>
+            </head><body>
+              <div id="_imageList">
+                <img src="bg_transparency.png" data-url="https://cdn.webtoon.example/ep1/001.jpg" style="opacity:0;" />
+              </div>
+            </body></html>
+        """.trimIndent()
+        val offlineHtml = com.example.core.webfetch.UniversalWebFetcherEngine.rewriteHtmlForOfflineSnapshot(
+            html = jsGatedHtml,
+            baseUrl = "https://m.webtoons.com/en/fantasy/test/ep-1/viewer",
+            urlToRelativePath = mapOf(
+                "https://cdn.webtoon.example/ep1/001.jpg" to "assets/img_001.jpg",
+            ),
+        )
+        assertFalse(offlineHtml.contains("<script", ignoreCase = true))
+        assertFalse(offlineHtml.contains("<base", ignoreCase = true))
+        assertTrue(offlineHtml.contains("assets/img_001.jpg"))
+        assertTrue(offlineHtml.contains("opacity:1 !important"))
+    }
 }
+
 
 

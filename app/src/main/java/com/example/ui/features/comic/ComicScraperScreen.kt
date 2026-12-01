@@ -361,13 +361,15 @@ fun ComicScraperScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text("JS WebView DOM Render Engine", style = MaterialTheme.typography.labelLarge, color = InkObsidian)
-                                    Text("Enable for JavaScript/SPA sites with lazy-loaded panels", style = MaterialTheme.typography.bodySmall, color = InkSlate)
+                                    Text("Page Render Readiness Detector", style = MaterialTheme.typography.labelLarge, color = InkObsidian)
+                                    Text("Waits until JS & lazy-load high-res panels fully render before downloading (blocks tiny character thumbnails)", style = MaterialTheme.typography.bodySmall, color = InkSlate)
                                 }
                                 Switch(
                                     checked = state.settings.useJsWebViewEngine,
                                     onCheckedChange = { enabled ->
-                                        viewModel.updateSettings { it.copy(useJsWebViewEngine = enabled) }
+                                        viewModel.updateSettings {
+                                            it.copy(useJsWebViewEngine = enabled, waitForRenderDetector = enabled)
+                                        }
                                     },
                                     modifier = Modifier.testTag("comic_js_webview_switch"),
                                 )
@@ -378,7 +380,7 @@ fun ComicScraperScreen(
                                 onValueChange = { sel ->
                                     viewModel.updateSettings { it.copy(customCssSelector = sel) }
                                 },
-                                label = { Text("Optional CSS Selector (e.g. #readerarea img, .comic-page)") },
+                                label = { Text("Optional CSS Selector (e.g. #_imageList img, #readerarea img)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -390,10 +392,55 @@ fun ComicScraperScreen(
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                TechBadge("Zero-Padded 001.webp", ClipperCyanSoft, ClipperCyan)
-                                TechBadge("downloaded.txt Resume", ClipperEmeraldSoft, ClipperEmerald)
-                                TechBadge("No OOM Stitching", ClipperIndigoSoft, ClipperIndigo)
-                                TechBadge("Scoped Storage", ClipperAmberSoft, ClipperAmber)
+                                TechBadge("Render Detector ON", ClipperEmeraldSoft, ClipperEmerald)
+                                TechBadge("HD Width Filter", ClipperMagentaSoft, ClipperMagenta)
+                                TechBadge("CBZ + PDF + Merged", ClipperCyanSoft, ClipperCyan)
+                                TechBadge("downloaded.txt Resume", ClipperIndigoSoft, ClipperIndigo)
+                            }
+                        }
+                    }
+
+                    // Live Render Readiness Detector Telemetry Banner
+                    state.renderStatus?.let { rStatus ->
+                        item {
+                            StudioCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = rStatus.stage.label,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = if (rStatus.isReadyForDownload) ClipperEmerald else ClipperIndigo,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Surface(
+                                        color = if (rStatus.isReadyForDownload) ClipperEmeraldSoft else ClipperIndigoSoft,
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Text(
+                                            text = if (rStatus.isReadyForDownload) "READY" else "${rStatus.readinessPercent}%",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold),
+                                            color = if (rStatus.isReadyForDownload) ClipperEmerald else ClipperIndigo,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (rStatus.readinessPercent / 100f).coerceIn(0f, 1f) },
+                                    color = if (rStatus.isReadyForDownload) ClipperEmerald else ClipperIndigo,
+                                    trackColor = StudioSnow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp)),
+                                )
+                                Text(
+                                    text = rStatus.detail,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                    color = InkSlate,
+                                )
                             }
                         }
                     }
@@ -680,6 +727,8 @@ fun ComicScraperScreen(
                                 series = series,
                                 onReadChapter = { chIdx -> viewModel.openReader(series, chIdx) },
                                 onExportCbz = { ch -> viewModel.exportChapterCbz(series, ch) },
+                                onExportPdf = { ch -> viewModel.exportChapterPdf(series, ch) },
+                                onExportMerged = { ch -> viewModel.exportChapterMergedPanels(series, ch) },
                                 onExportFolder = { ch -> viewModel.exportChapterFolder(series, ch) },
                                 onDelete = { viewModel.deleteSeries(series) },
                             )
@@ -758,6 +807,8 @@ private fun OfflineSeriesCard(
     series: OfflineSeriesRecord,
     onReadChapter: (Int) -> Unit,
     onExportCbz: (com.example.core.comic.OfflineChapterRecord) -> Unit,
+    onExportPdf: (com.example.core.comic.OfflineChapterRecord) -> Unit,
+    onExportMerged: (com.example.core.comic.OfflineChapterRecord) -> Unit,
     onExportFolder: (com.example.core.comic.OfflineChapterRecord) -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -794,7 +845,7 @@ private fun OfflineSeriesCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "${series.chapters.size} ch • ${series.totalPages} panels • ${MediaStoreSaver.formatByteSize(series.totalBytes)}",
+                    text = "${series.chapters.size} ch • ${series.totalPages} HD panels • ${MediaStoreSaver.formatByteSize(series.totalBytes)}",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                     color = InkSlate,
                 )
@@ -812,37 +863,75 @@ private fun OfflineSeriesCard(
         HorizontalDivider(color = StudioBorder)
 
         series.chapters.forEachIndexed { idx, ch ->
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = ch.displayTitle,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = InkObsidian,
-                    )
-                    Text(
-                        text = "${ch.pageFiles.size} panels (${ch.pageFiles.firstOrNull()?.name ?: ""}..${ch.pageFiles.lastOrNull()?.name ?: ""})",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                        color = InkSlate,
-                    )
-                }
-                Button(
-                    onClick = { onReadChapter(idx) },
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = ClipperMagenta, contentColor = StudioWhite),
-                    modifier = Modifier.testTag("comic_read_chapter_$idx"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Read", style = MaterialTheme.typography.labelMedium)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ch.displayTitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = InkObsidian,
+                        )
+                        Text(
+                            text = "${ch.pageFiles.size} panels (${ch.pageFiles.firstOrNull()?.name ?: ""}..${ch.pageFiles.lastOrNull()?.name ?: ""})",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            color = InkSlate,
+                        )
+                    }
+                    Button(
+                        onClick = { onReadChapter(idx) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = ClipperMagenta, contentColor = StudioWhite),
+                        modifier = Modifier.testTag("comic_read_chapter_$idx"),
+                    ) {
+                        Text("Read Scroll", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
-                IconButton(onClick = { onExportCbz(ch) }) {
-                    Icon(Icons.Outlined.Archive, contentDescription = "Export CBZ", tint = ClipperIndigo, modifier = Modifier.size(20.dp))
-                }
-                IconButton(onClick = { onExportFolder(ch) }) {
-                    Icon(Icons.Outlined.Folder, contentDescription = "Export folder to Downloads", tint = ClipperCyan, modifier = Modifier.size(20.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { onExportCbz(ch) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(".CBZ", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onExportPdf(ch) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text(".PDF Book", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onExportMerged(ch) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Text("Merged HD Pages", style = MaterialTheme.typography.labelSmall)
+                    }
+                    OutlinedButton(
+                        onClick = { onExportFolder(ch) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Raw Folder", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
