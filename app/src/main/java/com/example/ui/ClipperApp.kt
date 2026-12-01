@@ -41,24 +41,29 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.R
+import com.example.core.i18n.AppLocalization
+import com.example.core.i18n.AppStrings
+import com.example.core.i18n.LocalAppLanguage
+import com.example.core.i18n.LocalAppStrings
 import com.example.ui.components.ClipperTopBar
 import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.captions.CaptionsViewModel
-import com.example.ui.features.compress.CompressViewModel
 import com.example.ui.features.comic.ComicScraperViewModel
+import com.example.ui.features.compress.CompressViewModel
 import com.example.ui.features.cutout.CutoutScreen
 import com.example.ui.features.cutout.CutoutViewModel
 import com.example.ui.features.fetch.FetchScreen
@@ -67,6 +72,10 @@ import com.example.ui.features.image.ImageStudioViewModel
 import com.example.ui.features.maps.MapsScreen
 import com.example.ui.features.maps.MapsViewModel
 import com.example.ui.features.music.MusicDetectorViewModel
+import com.example.ui.features.onboarding.AppLaunchGate
+import com.example.ui.features.onboarding.AppStartupViewModel
+import com.example.ui.features.onboarding.LanguageSelectionScreen
+import com.example.ui.features.onboarding.StartupLoadingScreen
 import com.example.ui.features.seo.SeoTrendsViewModel
 import com.example.ui.features.studio.StudioScreen
 import com.example.ui.features.studio.StudioToolId
@@ -86,56 +95,61 @@ import com.example.ui.theme.StudioWhite
 
 enum class ClipperTab(
     val routeId: String,
-    val labelRes: Int,
-    val workspaceSubtitle: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String,
 ) {
     FETCH(
         routeId = "fetch",
-        labelRes = R.string.nav_fetch,
-        workspaceSubtitle = "Media Downloader",
         selectedIcon = Icons.Filled.Download,
         unselectedIcon = Icons.Outlined.Download,
         testTag = "nav_tab_fetch",
     ),
     UPSCALE(
         routeId = "upscale",
-        labelRes = R.string.nav_upscale,
-        workspaceSubtitle = "GPU Video Upscaler",
         selectedIcon = Icons.Filled.Hd,
         unselectedIcon = Icons.Outlined.Hd,
         testTag = "nav_tab_upscale",
     ),
     CUTOUT(
         routeId = "cutout",
-        labelRes = R.string.nav_cutout,
-        workspaceSubtitle = "AI Background Studio",
         selectedIcon = Icons.Filled.AutoFixHigh,
         unselectedIcon = Icons.Outlined.AutoFixHigh,
         testTag = "nav_tab_cutout",
     ),
     VOICE(
         routeId = "voice",
-        labelRes = R.string.nav_voice,
-        workspaceSubtitle = "Voice Studio & Cloning",
         selectedIcon = Icons.Filled.GraphicEq,
         unselectedIcon = Icons.Outlined.GraphicEq,
         testTag = "nav_tab_voice",
     ),
     STUDIO(
         routeId = "studio",
-        labelRes = R.string.nav_studio,
-        workspaceSubtitle = "Pro Media Lab",
         selectedIcon = Icons.Filled.Tune,
         unselectedIcon = Icons.Outlined.Tune,
         testTag = "nav_tab_studio",
     ),
 }
 
+private fun ClipperTab.localizedLabel(strings: AppStrings): String = when (this) {
+    ClipperTab.FETCH -> strings.navDownload
+    ClipperTab.UPSCALE -> strings.navUpscale
+    ClipperTab.CUTOUT -> strings.navCutout
+    ClipperTab.VOICE -> strings.navVoice
+    ClipperTab.STUDIO -> strings.navProLab
+}
+
+private fun ClipperTab.localizedWorkspaceSubtitle(strings: AppStrings): String = when (this) {
+    ClipperTab.FETCH -> strings.wsDownload
+    ClipperTab.UPSCALE -> strings.wsUpscale
+    ClipperTab.CUTOUT -> strings.wsCutout
+    ClipperTab.VOICE -> strings.wsVoice
+    ClipperTab.STUDIO -> strings.wsProLab
+}
+
 @Composable
 fun ClipperApp(
+    startupViewModel: AppStartupViewModel = viewModel(),
     fetchViewModel: FetchViewModel = viewModel(),
     upscaleViewModel: UpscaleViewModel = viewModel(),
     cutoutViewModel: CutoutViewModel = viewModel(),
@@ -153,6 +167,91 @@ fun ClipperApp(
     comicScraperViewModel: ComicScraperViewModel = viewModel(),
     webFetcherViewModel: WebFetcherViewModel = viewModel(),
 ) {
+    val startupState by startupViewModel.uiState.collectAsStateWithLifecycle()
+    val activeStrings = AppLocalization.stringsFor(startupState.activeLanguage)
+    val activeDirection = if (startupState.activeLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+    CompositionLocalProvider(
+        LocalAppLanguage provides startupState.activeLanguage,
+        LocalAppStrings provides activeStrings,
+        LocalLayoutDirection provides activeDirection,
+    ) {
+        AnimatedContent(
+            targetState = startupState.gate,
+            transitionSpec = {
+                fadeIn(tween(320)).togetherWith(fadeOut(tween(240)))
+            },
+            label = "app_launch_gate_transition",
+            modifier = Modifier.fillMaxSize(),
+        ) { gate ->
+            when (gate) {
+                AppLaunchGate.LOADING -> {
+                    StartupLoadingScreen(
+                        state = startupState,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                AppLaunchGate.LANGUAGE_SELECTION -> {
+                    LanguageSelectionScreen(
+                        state = startupState,
+                        onSelectLanguage = startupViewModel::previewLanguage,
+                        onSearchQueryChange = startupViewModel::updateSearchQuery,
+                        onConfirm = startupViewModel::confirmLanguageSelection,
+                        onCancelFromSettings = startupViewModel::closeLanguagePickerFromApp,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                AppLaunchGate.MAIN_APP -> {
+                    ClipperMainWorkspace(
+                        activeLanguageShortCode = startupState.activeLanguage.shortCode,
+                        onOpenLanguagePicker = startupViewModel::openLanguagePickerFromApp,
+                        fetchViewModel = fetchViewModel,
+                        upscaleViewModel = upscaleViewModel,
+                        cutoutViewModel = cutoutViewModel,
+                        voiceViewModel = voiceViewModel,
+                        studioViewModel = studioViewModel,
+                        compressViewModel = compressViewModel,
+                        captionsViewModel = captionsViewModel,
+                        velocityViewModel = velocityViewModel,
+                        imageStudioViewModel = imageStudioViewModel,
+                        mapsViewModel = mapsViewModel,
+                        musicDetectorViewModel = musicDetectorViewModel,
+                        soundExtractorViewModel = soundExtractorViewModel,
+                        songDownloaderViewModel = songDownloaderViewModel,
+                        seoTrendsViewModel = seoTrendsViewModel,
+                        comicScraperViewModel = comicScraperViewModel,
+                        webFetcherViewModel = webFetcherViewModel,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipperMainWorkspace(
+    activeLanguageShortCode: String,
+    onOpenLanguagePicker: () -> Unit,
+    fetchViewModel: FetchViewModel,
+    upscaleViewModel: UpscaleViewModel,
+    cutoutViewModel: CutoutViewModel,
+    voiceViewModel: VoiceViewModel,
+    studioViewModel: StudioViewModel,
+    compressViewModel: CompressViewModel,
+    captionsViewModel: CaptionsViewModel,
+    velocityViewModel: VelocityViewModel,
+    imageStudioViewModel: ImageStudioViewModel,
+    mapsViewModel: MapsViewModel,
+    musicDetectorViewModel: MusicDetectorViewModel,
+    soundExtractorViewModel: SoundExtractorViewModel,
+    songDownloaderViewModel: SongDownloaderViewModel,
+    seoTrendsViewModel: SeoTrendsViewModel,
+    comicScraperViewModel: ComicScraperViewModel,
+    webFetcherViewModel: WebFetcherViewModel,
+) {
+    val strings = LocalAppStrings.current
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
     val isFullScreenMaps = activeTab == ClipperTab.STUDIO && studioState.activeTool == StudioToolId.MAPS
@@ -193,6 +292,7 @@ fun ClipperApp(
                 ) {
                     ClipperTab.entries.forEach { tab ->
                         val selected = activeTab == tab
+                        val tabLabel = tab.localizedLabel(strings)
                         NavigationRailItem(
                             selected = selected,
                             onClick = {
@@ -204,12 +304,12 @@ fun ClipperApp(
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = stringResource(tab.labelRes),
+                                    contentDescription = tabLabel,
                                 )
                             },
                             label = {
                                 Text(
-                                    text = stringResource(tab.labelRes),
+                                    text = tabLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                 )
                             },
@@ -226,7 +326,11 @@ fun ClipperApp(
                 }
                 VerticalDivider(thickness = 0.75.dp, color = StudioBorder)
                 Column(modifier = Modifier.weight(1f)) {
-                    ClipperTopBar(workspaceTitle = activeTab.workspaceSubtitle)
+                    ClipperTopBar(
+                        workspaceTitle = activeTab.localizedWorkspaceSubtitle(strings),
+                        languageShortCode = activeLanguageShortCode,
+                        onLanguageClick = onOpenLanguagePicker,
+                    )
                     ClipperTabContent(
                         activeTab = activeTab,
                         fetchViewModel = fetchViewModel,
@@ -260,7 +364,9 @@ fun ClipperApp(
                 contentWindowInsets = WindowInsets.safeDrawing,
                 topBar = {
                     ClipperTopBar(
-                        workspaceTitle = activeTab.workspaceSubtitle,
+                        workspaceTitle = activeTab.localizedWorkspaceSubtitle(strings),
+                        languageShortCode = activeLanguageShortCode,
+                        onLanguageClick = onOpenLanguagePicker,
                         modifier = Modifier.statusBarsPadding(),
                     )
                 },
@@ -273,6 +379,7 @@ fun ClipperApp(
                         ) {
                             ClipperTab.entries.forEach { tab ->
                                 val selected = activeTab == tab
+                                val tabLabel = tab.localizedLabel(strings)
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = {
@@ -284,12 +391,12 @@ fun ClipperApp(
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = stringResource(tab.labelRes),
+                                            contentDescription = tabLabel,
                                         )
                                     },
                                     label = {
                                         Text(
-                                            text = stringResource(tab.labelRes),
+                                            text = tabLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1,
                                         )

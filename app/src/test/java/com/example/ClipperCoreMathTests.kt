@@ -1689,7 +1689,127 @@ class ClipperCoreMathTests {
         assertTrue(offlineHtml.contains("assets/img_001.jpg"))
         assertTrue(offlineHtml.contains("opacity:1 !important"))
     }
+
+    @Test
+    fun appLanguageCatalogAndLocalization_supportsAllRequestedLanguagesAndRtl() {
+        val all = com.example.core.i18n.AppLanguageCatalog.allLanguages
+        assertTrue("Expected at least 24 languages, got ${all.size}", all.size >= 24)
+
+        // All explicitly requested flagship languages must be present & have real native translations
+        val requiredTags = listOf("en", "hi", "zh-CN", "zh-TW", "ja", "ko", "pl", "es", "fr", "de", "ar", "ru", "ur")
+        requiredTags.forEach { tag ->
+            val lang = com.example.core.i18n.AppLanguageCatalog.findByTag(tag)
+            assertEquals(tag, lang.tag)
+            val strings = com.example.core.i18n.AppLocalization.stringsFor(lang)
+            assertTrue(strings.chooseLanguageTitle.isNotBlank())
+            assertTrue(strings.continueAction.isNotBlank())
+            assertTrue(strings.navDownload.isNotBlank())
+            assertTrue(strings.loadingInitEngines.isNotBlank())
+        }
+
+        // Verify non-English languages actually have localized UI strings (not English fallback)
+        assertTrue(com.example.core.i18n.AppLocalization.stringsForTag("hi").chooseLanguageTitle.contains("भाषा"))
+        assertTrue(com.example.core.i18n.AppLocalization.stringsForTag("zh-CN").chooseLanguageTitle.contains("语言"))
+        assertTrue(com.example.core.i18n.AppLocalization.stringsForTag("ja").chooseLanguageTitle.contains("言語"))
+        assertTrue(com.example.core.i18n.AppLocalization.stringsForTag("ko").chooseLanguageTitle.contains("언어"))
+        assertTrue(com.example.core.i18n.AppLocalization.stringsForTag("pl").chooseLanguageTitle.contains("język"))
+
+        // Verify search works across English names, native scripts, and ISO tags
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("hindi").any { it.tag == "hi" })
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("हिन्दी").any { it.tag == "hi" })
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("polish").any { it.tag == "pl" })
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("日本語").any { it.tag == "ja" })
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("한국어").any { it.tag == "ko" })
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("中文").size >= 2)
+
+        // Verify system locale auto-detection & RTL metadata
+        assertEquals("hi", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("hi", "IN")).tag)
+        assertEquals("zh-TW", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("zh", "TW")).tag)
+        assertEquals("zh-CN", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("zh", "CN")).tag)
+        assertEquals("pl", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("pl", "PL")).tag)
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.findByTag("ar").isRtl)
+        assertTrue(com.example.core.i18n.AppLanguageCatalog.findByTag("ur").isRtl)
+        assertFalse(com.example.core.i18n.AppLanguageCatalog.findByTag("pl").isRtl)
+    }
+
+    @Test
+    fun voiceCloningLlms_qwen3ChatterboxTurboOpenVoiceCosyVoice3AndStartIoConfigAreExact() {
+        val voices = com.example.core.voice.VoicePresetCatalog.builtInVoices
+        assertTrue(voices.any { it.id == "qwen3_tts_1_7b" && it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS })
+        assertTrue(voices.any { it.id == "qwen3_tts_0_6b" && it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS })
+        assertTrue(voices.any { it.id == "chatterbox_server" && it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_CHATTERBOX })
+        assertTrue(voices.any { it.id == "openvoice_v2_clone" && it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_OPENVOICE })
+        assertTrue(voices.any { it.id == "cosyvoice3_clone" && it.engine == com.example.core.voice.VoiceEngineBackend.SELF_HOSTED_COSYVOICE3 })
+        assertEquals(23, com.example.core.voice.CloneLanguageCatalog.languages23.size)
+
+        val qwenReq = com.example.core.voice.NeuralTtsEngine.buildQwen3TtsRequest(
+            baseUrl = "http://192.168.1.50:8000",
+            script = "Hello from Qwen3-TTS 1.7B",
+            paramSize = com.example.core.voice.Qwen3ParamSize.SIZE_1_7B,
+            language = "en",
+            speed = 1.0f,
+            referenceWavFile = null,
+        )
+        assertEquals("http://192.168.1.50:8000/v1/audio/speech", qwenReq.url.toString())
+
+        val openVoiceReq = com.example.core.voice.NeuralTtsEngine.buildOpenVoiceRequest(
+            baseUrl = "http://192.168.1.50:7860",
+            script = "Hello from OpenVoice v2",
+            language = "en",
+            accent = com.example.core.voice.OpenVoiceAccentPreset.EN_INDIA,
+            emotion = com.example.core.voice.CloneEmotionStyle.EXCITED,
+            rhythm = 1.05f,
+            speed = 1.0f,
+            referenceWavFile = null,
+        )
+        assertEquals("http://192.168.1.50:7860/v1/openvoice/tts", openVoiceReq.url.toString())
+
+        val cosyReq = com.example.core.voice.NeuralTtsEngine.buildCosyVoice3Request(
+            baseUrl = "http://192.168.1.50:50000",
+            script = "Hello from CosyVoice 3",
+            language = "ja",
+            speed = 1.0f,
+            referenceWavFile = null,
+        )
+        assertEquals("http://192.168.1.50:50000/inference_zero_shot", cosyReq.url.toString())
+
+        // Verify Start.io (StartApp) App ID, Account ID, and 13 app-ads.txt authorized seller entries
+        assertEquals("210676642", com.example.core.ads.AdMobConfig.STARTIO_APP_ID)
+        assertEquals("128202053", com.example.core.ads.AdMobConfig.STARTIO_ACCOUNT_ID)
+        assertFalse(com.example.core.ads.AdMobConfig.STARTIO_RETURN_ADS_ENABLED)
+        assertFalse(com.example.core.ads.AdMobConfig.STARTIO_SPLASH_ADS_ENABLED)
+        assertEquals(13, com.example.core.ads.AdMobConfig.STARTIO_APP_ADS_TXT_LINES.size)
+        assertEquals("start.io, 128202053, DIRECT", com.example.core.ads.AdMobConfig.STARTIO_APP_ADS_TXT_LINES.first())
+    }
+
+    @Test
+    fun universalWebFetcher_formatsSingleLineMinifiedHtmlAndExtractsSketchfabAndMetaAssets() {
+        val sketchfabUrl = "https://sketchfab.com/3d-models/naruto-storm-4-boruto-uzumaki-b3d251506101427d9b3556fa884b445e"
+        assertEquals(
+            "b3d251506101427d9b3556fa884b445e",
+            com.example.core.webfetch.UniversalWebFetcherEngine.extractSketchfabModelUid(sketchfabUrl),
+        )
+
+        // Single-line minified HTML with OpenGraph image, srcset, and JSON-escaped \u002F 3D model URLs
+        val minifiedSingleLineHtml =
+            """<!DOCTYPE html><html><head><title>Naruto Storm 4 - Boruto Uzumaki - 3D model</title><meta property="og:image" content="https://media.sketchfab.com/models/b3d251506101427d9b3556fa884b445e/thumbnails/preview.jpeg"><script>window.prefetchedData={"osgjs":"https:\u002F\u002Fmedia.sketchfab.com\u002Fmodels\u002Fb3d251506101427d9b3556fa884b445e\u002Ffile.osgjs.gz","glb":"https:\/\/media.sketchfab.com\/models\/boruto.glb"};</script></head><body><div class="viewer"><img srcset="https://media.sketchfab.com/models/thumb_320.jpg 320w, https://media.sketchfab.com/models/thumb_1080.jpg 1080w"></div></body></html>"""
+
+        assertEquals(1, minifiedSingleLineHtml.lines().size)
+
+        val formatted = com.example.core.webfetch.UniversalWebFetcherEngine.formatSourceCodeForDisplay(
+            rawContent = minifiedSingleLineHtml,
+            language = "HTML",
+        )
+        val formattedLines = formatted.lines()
+        assertTrue("Expected 1-line minified HTML to expand into >= 8 readable lines, got ${formattedLines.size}", formattedLines.size >= 8)
+        assertTrue("Expected no line to exceed 240 chars", formattedLines.all { it.length <= 240 })
+
+        val assets = com.example.core.webfetch.UniversalWebFetcherEngine.extractAssetsFromHtml(
+            html = minifiedSingleLineHtml,
+            baseUrl = sketchfabUrl,
+        )
+        assertTrue("Expected og:image to be extracted", assets.any { it.url.endsWith("preview.jpeg") && it.category == com.example.core.webfetch.WebAssetCategory.IMAGE })
+        assertTrue("Expected highest-res srcset image to be extracted", assets.any { it.url.endsWith("thumb_1080.jpg") })
+        assertTrue("Expected JSON-escaped \\u002F .glb/.gz 3D assets to be extracted", assets.any { it.url.endsWith("boruto.glb") && it.category == com.example.core.webfetch.WebAssetCategory.MODEL_3D })
+    }
 }
-
-
-

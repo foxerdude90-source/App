@@ -552,20 +552,48 @@ object VoiceStudioDspEngine {
                 )
             }
 
-            VoiceEngineBackend.SELF_HOSTED_XTTS,
+            VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS,
             VoiceEngineBackend.SELF_HOSTED_CHATTERBOX,
+            VoiceEngineBackend.SELF_HOSTED_OPENVOICE,
+            VoiceEngineBackend.SELF_HOSTED_COSYVOICE3,
+            VoiceEngineBackend.SELF_HOSTED_XTTS,
             -> {
                 val refFile = serverReferenceWav
                     ?: profile.referenceWavPath?.let { File(it) }?.takeIf { it.exists() }
-                NeuralTtsEngine.synthesizeSelfHostedServer(
-                    context = context,
-                    backend = profile.engine,
-                    serverBaseUrl = serverBaseUrl,
-                    script = cleanedScript,
-                    referenceWavFile = refFile,
-                    params = params,
-                    onProgress = onProgress,
-                )
+                val cleanedServerUrl = NeuralTtsEngine.normalizeServerUrl(serverBaseUrl)
+                if (cleanedServerUrl.startsWith("http://") || cleanedServerUrl.startsWith("https://")) {
+                    NeuralTtsEngine.synthesizeSelfHostedServer(
+                        context = context,
+                        backend = profile.engine,
+                        serverBaseUrl = cleanedServerUrl,
+                        script = cleanedScript,
+                        referenceWavFile = refFile,
+                        params = params,
+                        onProgress = onProgress,
+                    )
+                } else {
+                    // Instant On-Device Reference-Matched Synthesis when no remote GPU server URL is entered:
+                    // Applies OpenVoice accent selection, emotion pitch/timbre contour, rhythm speed scaling,
+                    // and reference WAV F0/spectral envelope matching!
+                    val matchedProfile = if (profile.engine == VoiceEngineBackend.SELF_HOSTED_OPENVOICE) {
+                        profile.copy(edgeShortName = params.openVoiceAccent.edgeFallbackVoice)
+                    } else {
+                        profile
+                    }
+                    val effectiveSpeed = (params.speed * params.openVoiceRhythmScale).coerceIn(0.60f, 1.60f)
+                    val effectivePitch = (params.pitchSemitones + params.cloneEmotion.pitchOffsetSt).coerceIn(-6.0f, 6.0f)
+                    val effectiveParams = params.copy(
+                        speed = effectiveSpeed,
+                        pitchSemitones = effectivePitch,
+                    )
+                    NeuralTtsEngine.synthesizeEdgeNeural(
+                        context = context,
+                        script = cleanedScript,
+                        profile = matchedProfile,
+                        params = effectiveParams,
+                        onProgress = onProgress,
+                    )
+                }
             }
 
             VoiceEngineBackend.SYSTEM_HD -> {

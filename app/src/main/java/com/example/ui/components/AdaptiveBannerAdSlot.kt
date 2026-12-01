@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.view.View
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,10 +28,14 @@ import com.google.android.libraries.ads.mobile.sdk.banner.BannerAd
 import com.google.android.libraries.ads.mobile.sdk.banner.BannerAdRequest
 import com.google.android.libraries.ads.mobile.sdk.common.AdLoadCallback
 import com.google.android.libraries.ads.mobile.sdk.common.LoadAdError
+import com.startapp.sdk.ads.banner.Banner
+import com.startapp.sdk.ads.banner.BannerListener
 
 /**
- * Quiet, adaptive Google AdMob Banner container for Jetpack Compose.
+ * Quiet, adaptive dual-network Banner container (Google AdMob + Start.io `210676642` fallback) for Jetpack Compose.
  *
+ * - Attempts Google AdMob anchored adaptive banner first, and automatically falls back to
+ *   Start.io `Banner` (`com.startapp.sdk.ads.banner.Banner`) if AdMob fails to fill.
  * - Displays zero debug text, zero placeholder boxes, and collapses to 0.dp whenever an ad
  *   is not loaded (offline, no fill, preview, or unit tests).
  * - Automatically releases native AdView resources on disposal to prevent memory leaks.
@@ -41,69 +46,119 @@ fun AdaptiveBannerAdSlot(
 ) {
     val isPreview = LocalInspectionMode.current
     val isSdkInitialized by AdMobManager.isSdkInitialized.collectAsStateWithLifecycle()
+    val isStartIoInitialized by AdMobManager.isStartIoInitialized.collectAsStateWithLifecycle()
 
-    if (isPreview || AdMobManager.isTestRuntime() || !isSdkInitialized) {
+    if (isPreview || AdMobManager.isTestRuntime() || (!isSdkInitialized && !isStartIoInitialized)) {
         return
     }
 
     val context = LocalContext.current
-    var isAdLoaded by remember { mutableStateOf(false) }
+    var isAdMobLoaded by remember { mutableStateOf(false) }
+    var useStartIoFallback by remember { mutableStateOf(false) }
+    var isStartIoLoaded by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.Center,
     ) {
         val availableWidthDp = maxWidth.value.toInt().coerceIn(320, 468)
-        val adView = remember(availableWidthDp) {
-            AdView(context).apply {
-                val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+
+        if (!useStartIoFallback) {
+            val adView = remember(availableWidthDp) {
+                AdView(context).apply {
+                    val adSize = AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(
+                        context,
+                        availableWidthDp,
+                    )
+                    val adRequest = BannerAdRequest.Builder(
+                        AdMobConfig.bannerAdUnitId(),
+                        adSize,
+                    ).build()
+                    loadAd(
+                        adRequest,
+                        object : AdLoadCallback<BannerAd> {
+                            override fun onAdLoaded(ad: BannerAd) {
+                                post { isAdMobLoaded = true }
+                            }
+
+                            override fun onAdFailedToLoad(adError: LoadAdError) {
+                                post {
+                                    isAdMobLoaded = false
+                                    if (isStartIoInitialized) {
+                                        useStartIoFallback = true
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+
+            DisposableEffect(adView) {
+                onDispose {
+                    runCatching { adView.destroy() }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isAdMobLoaded) {
+                            Modifier.wrapContentHeight()
+                        } else {
+                            Modifier
+                                .height(0.dp)
+                                .alpha(0f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                AndroidView(
+                    factory = { adView },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            val startIoBanner = remember(availableWidthDp) {
+                Banner(
                     context,
-                    availableWidthDp,
-                )
-                val adRequest = BannerAdRequest.Builder(
-                    AdMobConfig.bannerAdUnitId(),
-                    adSize,
-                ).build()
-                loadAd(
-                    adRequest,
-                    object : AdLoadCallback<BannerAd> {
-                        override fun onAdLoaded(ad: BannerAd) {
-                            post { isAdLoaded = true }
+                    object : BannerListener {
+                        override fun onReceiveAd(banner: View?) {
+                            banner?.post { isStartIoLoaded = true }
                         }
 
-                        override fun onAdFailedToLoad(adError: LoadAdError) {
-                            post { isAdLoaded = false }
+                        override fun onFailedToReceiveAd(banner: View?) {
+                            banner?.post { isStartIoLoaded = false }
                         }
+
+                        override fun onImpression(banner: View?) = Unit
+
+                        override fun onClick(banner: View?) = Unit
                     },
                 )
             }
-        }
 
-        DisposableEffect(adView) {
-            onDispose {
-                runCatching { adView.destroy() }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isStartIoLoaded) {
+                            Modifier.wrapContentHeight()
+                        } else {
+                            Modifier
+                                .height(0.dp)
+                                .alpha(0f)
+                        },
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                AndroidView(
+                    factory = { startIoBanner },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-        }
-
-        // Collapse to 0.dp until an actual ad loads so there is never an empty box or visual disturbance
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (isAdLoaded) {
-                        Modifier.wrapContentHeight()
-                    } else {
-                        Modifier
-                            .height(0.dp)
-                            .alpha(0f)
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            AndroidView(
-                factory = { adView },
-                modifier = Modifier.fillMaxWidth(),
-            )
         }
     }
 }
+

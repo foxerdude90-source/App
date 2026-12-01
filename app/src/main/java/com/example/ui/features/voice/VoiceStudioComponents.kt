@@ -45,9 +45,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.media.MediaStoreSaver
+import com.example.core.voice.CloneEmotionStyle
+import com.example.core.voice.CloneLanguageCatalog
 import com.example.core.voice.ModelPackStatus
+import com.example.core.voice.OpenVoiceAccentPreset
+import com.example.core.voice.Qwen3ParamSize
 import com.example.core.voice.VoiceEngineBackend
+import com.example.core.voice.VoiceGenerationParams
 import com.example.core.voice.VoiceProfile
+import com.example.ui.components.ChoicePill
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryChip
 import com.example.ui.theme.ClipperCyan
@@ -289,13 +295,27 @@ private fun ModelPackRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SelfHostedCloneServerCard(
-    xttsServerUrl: String,
+    params: VoiceGenerationParams,
+    qwen3ServerUrl: String,
     chatterboxServerUrl: String,
+    openVoiceServerUrl: String,
+    cosyVoiceServerUrl: String,
+    xttsServerUrl: String,
     activeReferenceLabel: String?,
-    onXttsUrlChange: (String) -> Unit,
+    onSelectQwenParamSize: (Qwen3ParamSize) -> Unit,
+    onToggleChatterboxTurbo: (Boolean) -> Unit,
+    onSelectCloneEmotion: (CloneEmotionStyle) -> Unit,
+    onSelectCloneLanguage: (String) -> Unit,
+    onSelectOpenVoiceAccent: (OpenVoiceAccentPreset) -> Unit,
+    onUpdateOpenVoiceRhythm: (Float) -> Unit,
+    onQwen3UrlChange: (String) -> Unit,
     onChatterboxUrlChange: (String) -> Unit,
+    onOpenVoiceUrlChange: (String) -> Unit,
+    onCosyVoiceUrlChange: (String) -> Unit,
+    onXttsUrlChange: (String) -> Unit,
 ) {
     StudioCard {
         Row(
@@ -310,26 +330,136 @@ fun SelfHostedCloneServerCard(
             )
             Column {
                 Text(
-                    text = "Self-Hosted Clone Servers (XTTS-v2 & Chatterbox)",
+                    text = "Open-Source Voice Cloning LLMs (Qwen3-TTS, Chatterbox Turbo, OpenVoice v2, CosyVoice 3)",
                     style = MaterialTheme.typography.titleSmall,
                     color = InkObsidian,
                 )
                 Text(
-                    text = "Coqui XTTS-v2 (1.8 GB) & Chatterbox (1.5 GB) run on your PC/GPU server and stream uncompressed WAV back to Clipper.",
+                    text = "Configure parameter size, 23-language cross-lingual cloning, emotional expression, accent & rhythm. Leave Server URLs blank for instant on-device reference matching.",
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSlate,
                 )
             }
         }
 
+        // 1. Qwen3-TTS (Apache 2.0 • 1.7B & 0.6B • 3-second voice cloning • pip install -U qwen-tts)
+        Text(
+            text = "Qwen3-TTS Parameter Size (Apache 2.0 • 3s Clone • pip install -U qwen-tts)",
+            style = MaterialTheme.typography.labelLarge,
+            color = InkObsidian,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Qwen3ParamSize.entries.forEach { size ->
+                ChoicePill(
+                    text = "${size.label} (${size.vramHint})",
+                    selected = params.qwenParamSize == size,
+                    onClick = { onSelectQwenParamSize(size) },
+                    accentColor = ClipperMagenta,
+                    accentSoft = ClipperMagentaSoft,
+                    tag = "voice_qwen_size_${size.paramTag}",
+                )
+            }
+        }
+
+        // 2. Chatterbox Turbo Emotional Expression Controls (MIT License • 23 Languages)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Chatterbox Turbo & OpenVoice Emotional Expression",
+                style = MaterialTheme.typography.labelLarge,
+                color = InkObsidian,
+            )
+            ChoicePill(
+                text = if (params.chatterboxTurboMode) "Turbo Mode: ON" else "Standard Mode",
+                selected = params.chatterboxTurboMode,
+                onClick = { onToggleChatterboxTurbo(!params.chatterboxTurboMode) },
+                accentColor = ClipperEmerald,
+                accentSoft = ClipperEmeraldSoft,
+                tag = "voice_chatterbox_turbo_pill",
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CloneEmotionStyle.entries.forEach { emo ->
+                ChoicePill(
+                    text = emo.label,
+                    selected = params.cloneEmotion == emo,
+                    onClick = { onSelectCloneEmotion(emo) },
+                    accentColor = ClipperMagenta,
+                    accentSoft = ClipperMagentaSoft,
+                    tag = "voice_clone_emotion_${emo.apiTag}",
+                )
+            }
+        }
+
+        // 3. 23-Language Cross-Lingual Cloning Selector (Chatterbox / OpenVoice / CosyVoice 3 / Qwen3-TTS)
+        Text(
+            text = "Cross-Lingual Cloning Language (23 Languages)",
+            style = MaterialTheme.typography.labelLarge,
+            color = InkObsidian,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            CloneLanguageCatalog.languages23.forEach { (code, name) ->
+                ChoicePill(
+                    text = "$name (${code.uppercase(Locale.US)})",
+                    selected = params.cloneLanguageCode == code,
+                    onClick = { onSelectCloneLanguage(code) },
+                    accentColor = ClipperIndigo,
+                    accentSoft = ClipperIndigoSoft,
+                    tag = "voice_clone_lang_$code",
+                )
+            }
+        }
+
+        // 4. OpenVoice v2 (MyShell AI • MIT License) Accent & Rhythm Controls
+        Text(
+            text = "OpenVoice v2 Tone-Color Accent & Rhythm (MyShell AI • MIT)",
+            style = MaterialTheme.typography.labelLarge,
+            color = InkObsidian,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OpenVoiceAccentPreset.entries.forEach { acc ->
+                ChoicePill(
+                    text = acc.label,
+                    selected = params.openVoiceAccent == acc,
+                    onClick = { onSelectOpenVoiceAccent(acc) },
+                    accentColor = ClipperCyan,
+                    accentSoft = ClipperCyanSoft,
+                    tag = "voice_openvoice_accent_${acc.apiTag.lowercase(Locale.US)}",
+                )
+            }
+        }
+        VoiceTuningSlider(
+            label = "OpenVoice Rhythm Cadence",
+            valueText = String.format(Locale.US, "%.2f×", params.openVoiceRhythm),
+            value = params.openVoiceRhythm,
+            range = 0.75f..1.35f,
+            onValueChange = onUpdateOpenVoiceRhythm,
+        )
+
+        // 5. Optional Self-Hosted GPU Server Endpoints
         OutlinedTextField(
-            value = xttsServerUrl,
-            onValueChange = onXttsUrlChange,
+            value = qwen3ServerUrl,
+            onValueChange = onQwen3UrlChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("voice_xtts_server_url_input"),
-            label = { Text("Coqui XTTS-v2 Server URL (coqui-ai/TTS)") },
-            placeholder = { Text("http://192.168.1.50:8020", color = InkMuted) },
+                .testTag("voice_qwen3_server_url_input"),
+            label = { Text("Qwen3-TTS Server URL (Qwen/Qwen3-TTS • 1.7B/0.6B)") },
+            placeholder = { Text("http://192.168.1.50:8000 (blank = On-Device Match)", color = InkMuted) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -346,8 +476,62 @@ fun SelfHostedCloneServerCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("voice_chatterbox_server_url_input"),
-            label = { Text("Chatterbox Server URL (resemble-ai/chatterbox)") },
-            placeholder = { Text("http://192.168.1.50:4123", color = InkMuted) },
+            label = { Text("Chatterbox Turbo Server URL (resemble-ai/chatterbox)") },
+            placeholder = { Text("http://192.168.1.50:4123 (blank = On-Device Match)", color = InkMuted) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ClipperMagenta,
+                unfocusedBorderColor = StudioBorder,
+                focusedContainerColor = StudioSnow,
+                unfocusedContainerColor = StudioSnow,
+            ),
+        )
+
+        OutlinedTextField(
+            value = openVoiceServerUrl,
+            onValueChange = onOpenVoiceUrlChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_openvoice_server_url_input"),
+            label = { Text("OpenVoice v2 Server URL (myshell-ai/OpenVoice)") },
+            placeholder = { Text("http://192.168.1.50:7860 (blank = On-Device Match)", color = InkMuted) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ClipperMagenta,
+                unfocusedBorderColor = StudioBorder,
+                focusedContainerColor = StudioSnow,
+                unfocusedContainerColor = StudioSnow,
+            ),
+        )
+
+        OutlinedTextField(
+            value = cosyVoiceServerUrl,
+            onValueChange = onCosyVoiceUrlChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_cosyvoice_server_url_input"),
+            label = { Text("CosyVoice 3 Server URL (FunAudioLLM/CosyVoice)") },
+            placeholder = { Text("http://192.168.1.50:50000 (blank = On-Device Match)", color = InkMuted) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ClipperMagenta,
+                unfocusedBorderColor = StudioBorder,
+                focusedContainerColor = StudioSnow,
+                unfocusedContainerColor = StudioSnow,
+            ),
+        )
+
+        OutlinedTextField(
+            value = xttsServerUrl,
+            onValueChange = onXttsUrlChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_xtts_server_url_input"),
+            label = { Text("Coqui XTTS-v2 Server URL (coqui-ai/TTS)") },
+            placeholder = { Text("http://192.168.1.50:8020 (blank = On-Device Match)", color = InkMuted) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -378,7 +562,11 @@ fun VoiceProfileCard(
         VoiceEngineBackend.KOKORO_LOCAL -> ClipperIndigo
         VoiceEngineBackend.PIPER_LOCAL -> ClipperCyan
         VoiceEngineBackend.EDGE_NEURAL -> ClipperEmerald
-        VoiceEngineBackend.SELF_HOSTED_XTTS, VoiceEngineBackend.SELF_HOSTED_CHATTERBOX -> ClipperMagenta
+        VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS,
+        VoiceEngineBackend.SELF_HOSTED_CHATTERBOX,
+        VoiceEngineBackend.SELF_HOSTED_OPENVOICE,
+        VoiceEngineBackend.SELF_HOSTED_COSYVOICE3,
+        VoiceEngineBackend.SELF_HOSTED_XTTS -> ClipperMagenta
         VoiceEngineBackend.SYSTEM_HD -> InkSlate
     }
 

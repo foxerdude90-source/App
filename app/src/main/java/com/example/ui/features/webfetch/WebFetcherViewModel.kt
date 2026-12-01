@@ -130,12 +130,26 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                     renderStatus = null,
                     errorMessage = null,
                     statusBanner = null,
+                    assets = if (mode == WebFetchMode.URL_CONTENT) emptyList() else it.assets,
+                    codeFiles = if (mode == WebFetchMode.SOURCE_CODE) emptyList() else it.codeFiles,
                 )
             }
             try {
                 when (mode) {
                     WebFetchMode.URL_CONTENT -> {
-                        val (title, assets) = UniversalWebFetcherEngine.fetchUrlContentAssets(raw)
+                        val (title, assets) = UniversalWebFetcherEngine.fetchUrlContentAssets(
+                            rawUrl = raw,
+                            context = getApplication(),
+                            waitForRenderDetector = useDetector,
+                            onRenderStatus = { status ->
+                                _uiState.update { st ->
+                                    st.copy(
+                                        renderStatus = status,
+                                        progressStage = status.stage.label,
+                                    )
+                                }
+                            },
+                        )
                         _uiState.update {
                             it.copy(
                                 isFetching = false,
@@ -207,7 +221,18 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                     }
 
                     WebFetchMode.SOURCE_CODE -> {
-                        val (title, files) = UniversalWebFetcherEngine.fetchSourceCodeBundle(raw)
+                        val (title, files) = UniversalWebFetcherEngine.fetchSourceCodeBundle(
+                            rawUrl = raw,
+                            context = getApplication(),
+                            onRenderStatus = { status ->
+                                _uiState.update { st ->
+                                    st.copy(
+                                        renderStatus = status,
+                                        progressStage = status.stage.label,
+                                    )
+                                }
+                            },
+                        )
                         _uiState.update {
                             it.copy(
                                 isFetching = false,

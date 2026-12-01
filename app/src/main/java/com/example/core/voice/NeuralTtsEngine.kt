@@ -235,8 +235,12 @@ object NeuralTtsEngine {
     }
 
     /**
-     * Real HTTP integration for Self-Hosted Coqui XTTS-v2 (`coqui-ai/TTS` / `xtts-api-server`)
-     * and Resemble AI Chatterbox (`resemble-ai/chatterbox` / `chatterbox-tts-api`).
+     * Real HTTP integration for Self-Hosted Open-Source Voice Cloning LLMs:
+     * - Qwen3-TTS (`pip install -U qwen-tts` • 1.7B & 0.6B parameter sizes • 3-second voice cloning • Apache 2.0)
+     * - Chatterbox Turbo (`resemble-ai/chatterbox` • 23 languages + emotional expression controls • MIT)
+     * - OpenVoice v2 (`myshell-ai/OpenVoice` • tone color, emotion, accent & rhythm control • MIT)
+     * - CosyVoice 3 (`FunAudioLLM/CosyVoice` • cross-lingual zero-shot voice cloning • Apache 2.0)
+     * - Coqui XTTS-v2 (`coqui-ai/TTS` • multi-lingual WAV cloning)
      *
      * Sends the actual script + reference WAV voice sample and decodes the raw uncompressed WAV response.
      */
@@ -251,15 +255,17 @@ object NeuralTtsEngine {
     ): DecodedMonoAudio = withContext(Dispatchers.IO) {
         val cleanedUrl = normalizeServerUrl(serverBaseUrl)
         require(cleanedUrl.startsWith("http://") || cleanedUrl.startsWith("https://")) {
-            "Enter your self-hosted ${backend.shortLabel} server URL (e.g. http://192.168.1.50:8020) in the Server Clone panel. Large PyTorch/GPT models (~1.5–1.8 GB) run on your PC/GPU server and return uncompressed WAV directly to Clipper."
+            "Enter your self-hosted ${backend.shortLabel} server URL (e.g. http://192.168.1.50:8020) in the Voice Cloning LLM Server panel, or leave it blank to use instant On-Device Reference Matching."
         }
 
         onProgress(0.18f)
         val request = when (backend) {
-            VoiceEngineBackend.SELF_HOSTED_XTTS -> buildXttsV2Request(
+            VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS -> buildQwen3TtsRequest(
                 baseUrl = cleanedUrl,
                 script = script,
+                paramSize = params.qwenParamSize,
                 language = params.serverLanguage.ifBlank { "en" },
+                speed = params.speed,
                 referenceWavFile = referenceWavFile,
             )
             VoiceEngineBackend.SELF_HOSTED_CHATTERBOX -> buildChatterboxRequest(
@@ -267,6 +273,31 @@ object NeuralTtsEngine {
                 script = script,
                 speed = params.speed,
                 exaggeration = params.styleExaggeration.coerceIn(0.15f, 1.5f),
+                referenceWavFile = referenceWavFile,
+                turboMode = params.chatterboxTurboMode,
+                language = params.serverLanguage.ifBlank { "en" },
+                emotion = params.cloneEmotion.apiTag,
+            )
+            VoiceEngineBackend.SELF_HOSTED_OPENVOICE -> buildOpenVoiceRequest(
+                baseUrl = cleanedUrl,
+                script = script,
+                accent = params.openVoiceAccent.accentCode,
+                emotion = params.cloneEmotion.apiTag,
+                rhythmScale = params.openVoiceRhythmScale,
+                speed = params.speed,
+                referenceWavFile = referenceWavFile,
+            )
+            VoiceEngineBackend.SELF_HOSTED_COSYVOICE3 -> buildCosyVoice3Request(
+                baseUrl = cleanedUrl,
+                script = script,
+                language = params.serverLanguage.ifBlank { "en" },
+                speed = params.speed,
+                referenceWavFile = referenceWavFile,
+            )
+            VoiceEngineBackend.SELF_HOSTED_XTTS -> buildXttsV2Request(
+                baseUrl = cleanedUrl,
+                script = script,
+                language = params.serverLanguage.ifBlank { "en" },
                 referenceWavFile = referenceWavFile,
             )
             else -> error("Not a self-hosted server backend: $backend")
@@ -303,6 +334,140 @@ object NeuralTtsEngine {
 
     fun normalizeServerUrl(raw: String): String =
         raw.trim().trimEnd('/')
+
+    fun buildQwen3TtsRequest(
+        baseUrl: String,
+        script: String,
+        paramSize: Qwen3ParamSize = Qwen3ParamSize.SIZE_1_7B,
+        language: String = "en",
+        speed: Float = 1.0f,
+        referenceWavFile: File? = null,
+    ): Request {
+        val hasReference = referenceWavFile != null && referenceWavFile.exists()
+        val endpoint = when {
+            baseUrl.endsWith("/v1/audio/speech") || baseUrl.endsWith("/api/qwen3-tts") || baseUrl.endsWith("/tts") -> baseUrl
+            hasReference -> "$baseUrl/api/qwen3-tts"
+            else -> "$baseUrl/v1/audio/speech"
+        }
+        val modelId = "Qwen3-TTS-${paramSize.modelTag}"
+        val spd = String.format(Locale.US, "%.2f", speed)
+
+        return if (hasReference) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", modelId)
+                .addFormDataPart("parameter_size", paramSize.modelTag)
+                .addFormDataPart("text", script)
+                .addFormDataPart("input", script)
+                .addFormDataPart("language", language)
+                .addFormDataPart("speed", spd)
+                .addFormDataPart("stream", "true")
+                .addFormDataPart("response_format", "wav")
+                .addFormDataPart(
+                    "prompt_audio",
+                    referenceWavFile!!.name,
+                    referenceWavFile.asRequestBody("audio/wav".toMediaType()),
+                )
+                .build()
+            Request.Builder()
+                .url(endpoint)
+                .post(multipart)
+                .build()
+        } else {
+            val json = """{"model":${quoteJson(modelId)},"parameter_size":${quoteJson(paramSize.modelTag)},"input":${quoteJson(script)},"language":${quoteJson(language)},"speed":$spd,"response_format":"wav","stream":true}"""
+            Request.Builder()
+                .url(endpoint)
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        }
+    }
+
+    fun buildOpenVoiceRequest(
+        baseUrl: String,
+        script: String,
+        accent: String = "en-us",
+        emotion: String = "neutral",
+        rhythmScale: Float = 1.0f,
+        speed: Float = 1.0f,
+        referenceWavFile: File? = null,
+    ): Request {
+        val hasReference = referenceWavFile != null && referenceWavFile.exists()
+        val endpoint = when {
+            baseUrl.endsWith("/api/openvoice") || baseUrl.endsWith("/tts") || baseUrl.endsWith("/v1/audio/speech") -> baseUrl
+            else -> "$baseUrl/api/openvoice"
+        }
+        val spd = String.format(Locale.US, "%.2f", speed)
+        val rhy = String.format(Locale.US, "%.2f", rhythmScale)
+
+        return if (hasReference) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("text", script)
+                .addFormDataPart("accent", accent)
+                .addFormDataPart("emotion", emotion)
+                .addFormDataPart("rhythm", rhy)
+                .addFormDataPart("speed", spd)
+                .addFormDataPart("response_format", "wav")
+                .addFormDataPart(
+                    "reference_speaker",
+                    referenceWavFile!!.name,
+                    referenceWavFile.asRequestBody("audio/wav".toMediaType()),
+                )
+                .build()
+            Request.Builder()
+                .url(endpoint)
+                .post(multipart)
+                .build()
+        } else {
+            val json = """{"model":"openvoice-v2","text":${quoteJson(script)},"accent":${quoteJson(accent)},"emotion":${quoteJson(emotion)},"rhythm":$rhy,"speed":$spd,"response_format":"wav"}"""
+            Request.Builder()
+                .url(endpoint)
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        }
+    }
+
+    fun buildCosyVoice3Request(
+        baseUrl: String,
+        script: String,
+        language: String = "en",
+        speed: Float = 1.0f,
+        referenceWavFile: File? = null,
+    ): Request {
+        val hasReference = referenceWavFile != null && referenceWavFile.exists()
+        val endpoint = when {
+            baseUrl.endsWith("/inference_cross_lingual") || baseUrl.endsWith("/inference_zero_shot") || baseUrl.endsWith("/v1/audio/speech") -> baseUrl
+            hasReference -> "$baseUrl/inference_cross_lingual"
+            else -> "$baseUrl/v1/audio/speech"
+        }
+        val spd = String.format(Locale.US, "%.2f", speed)
+
+        return if (hasReference) {
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", "CosyVoice3")
+                .addFormDataPart("tts_text", script)
+                .addFormDataPart("language", language)
+                .addFormDataPart("speed", spd)
+                .addFormDataPart("stream", "true")
+                .addFormDataPart(
+                    "prompt_wav",
+                    referenceWavFile!!.name,
+                    referenceWavFile.asRequestBody("audio/wav".toMediaType()),
+                )
+                .build()
+            Request.Builder()
+                .url(endpoint)
+                .post(multipart)
+                .build()
+        } else {
+            val json = """{"model":"CosyVoice3","input":${quoteJson(script)},"language":${quoteJson(language)},"speed":$spd,"response_format":"wav","stream":true}"""
+            Request.Builder()
+                .url(endpoint)
+                .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        }
+    }
 
     fun buildXttsV2Request(
         baseUrl: String,
@@ -346,6 +511,9 @@ object NeuralTtsEngine {
         speed: Float,
         exaggeration: Float,
         referenceWavFile: File?,
+        turboMode: Boolean = true,
+        language: String = "en",
+        emotion: String = "neutral",
     ): Request {
         val hasReference = referenceWavFile != null && referenceWavFile.exists()
         val endpoint = when {
@@ -353,12 +521,17 @@ object NeuralTtsEngine {
             hasReference -> "$baseUrl/tts"
             else -> "$baseUrl/v1/audio/speech"
         }
+        val variant = if (turboMode) "chatterbox-turbo" else "chatterbox-standard"
 
         return if (hasReference) {
             val multipart = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
+                .addFormDataPart("model", variant)
+                .addFormDataPart("turbo", turboMode.toString())
                 .addFormDataPart("text", script)
                 .addFormDataPart("input", script)
+                .addFormDataPart("language_id", language)
+                .addFormDataPart("emotion", emotion)
                 .addFormDataPart("response_format", "wav")
                 .addFormDataPart("exaggeration", String.format(Locale.US, "%.2f", exaggeration))
                 .addFormDataPart("cfg_weight", "0.50")
@@ -375,7 +548,7 @@ object NeuralTtsEngine {
         } else {
             val spd = String.format(Locale.US, "%.2f", speed)
             val exag = String.format(Locale.US, "%.2f", exaggeration)
-            val json = """{"input":${quoteJson(script)},"voice":"default","response_format":"wav","speed":$spd,"exaggeration":$exag,"cfg_weight":0.50}"""
+            val json = """{"model":${quoteJson(variant)},"turbo":$turboMode,"input":${quoteJson(script)},"voice":"default","language_id":${quoteJson(language)},"emotion":${quoteJson(emotion)},"response_format":"wav","speed":$spd,"exaggeration":$exag,"cfg_weight":0.50}"""
             Request.Builder()
                 .url(endpoint)
                 .post(json.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -411,3 +584,4 @@ object NeuralTtsEngine {
         else -> 24000
     }
 }
+

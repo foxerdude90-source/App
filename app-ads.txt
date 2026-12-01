@@ -1,0 +1,13 @@
+start.io, 128202053, DIRECT
+pubnative.net, 1007349, RESELLER, d641df8625486a7b
+pubmatic.com, 166063, RESELLER, 5d62403b186f2ace
+conversantmedia.com, 100339, RESELLER, 03113cd04947736d
+opera.com, pub5925993551616, RESELLER, 55a0c5fd61378de3
+rubiconproject.com, 24400, DIRECT, 0bfd66d529a55807
+target.my.com, 13033031, RESELLER
+acexchange.co.kr, 1746357004, RESELLER
+outbrain.com, 0023749a2264ea0429a71b54ac9ca0de9a, RESELLER
+appnexus.com, 7597, RESELLER, f5ab79cb980f11d1
+zmaticoo.com, 114122, RESELLER
+pubmatic.com, 160145, RESELLER, 5d62403b186f2ace
+webeyemob.com, 80067, RESELLER

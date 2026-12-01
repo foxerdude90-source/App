@@ -25,3 +25,12 @@
 
 # Keep tts-edge-java voice beans & WebSocket protocol classes
 -keep class io.github.whitemagic2014.** { *; }
+
+# Keep Start.io (StartApp) In-App Ads SDK & TrueNet classes and attributes
+-keep class com.startapp.** { *; }
+-keep class com.truenet.** { *; }
+-keepattributes Exceptions, InnerClasses, Signature, Deprecated, SourceFile, LineNumberTable, *Annotation*, EnclosingMethod
+-dontwarn android.webkit.JavascriptInterface
+-dontwarn com.startapp.**
+-dontwarn org.jetbrains.annotations.**
+

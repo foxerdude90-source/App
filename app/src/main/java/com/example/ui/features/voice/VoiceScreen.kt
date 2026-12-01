@@ -785,14 +785,27 @@ fun VoiceScreen(
                 }
             }
 
-            // Honest Self-Hosted Zero-Shot Cloning Server Configuration (Coqui XTTS-v2 & Chatterbox)
+            // Open-Source Voice Cloning LLMs (Qwen3-TTS, Chatterbox Turbo, OpenVoice v2, CosyVoice 3, Coqui XTTS-v2)
             item {
                 SelfHostedCloneServerCard(
-                    xttsServerUrl = state.xttsServerUrl,
+                    params = state.params,
+                    qwen3ServerUrl = state.qwen3ServerUrl,
                     chatterboxServerUrl = state.chatterboxServerUrl,
+                    openVoiceServerUrl = state.openVoiceServerUrl,
+                    cosyVoiceServerUrl = state.cosyVoiceServerUrl,
+                    xttsServerUrl = state.xttsServerUrl,
                     activeReferenceLabel = state.activeReferenceLabel,
-                    onXttsUrlChange = viewModel::updateXttsServerUrl,
+                    onSelectQwenParamSize = viewModel::selectQwenParamSize,
+                    onToggleChatterboxTurbo = viewModel::setChatterboxTurboMode,
+                    onSelectCloneEmotion = viewModel::selectCloneEmotion,
+                    onSelectCloneLanguage = viewModel::selectCloneLanguage,
+                    onSelectOpenVoiceAccent = viewModel::selectOpenVoiceAccent,
+                    onUpdateOpenVoiceRhythm = viewModel::updateOpenVoiceRhythm,
+                    onQwen3UrlChange = viewModel::updateQwen3ServerUrl,
                     onChatterboxUrlChange = viewModel::updateChatterboxServerUrl,
+                    onOpenVoiceUrlChange = viewModel::updateOpenVoiceServerUrl,
+                    onCosyVoiceUrlChange = viewModel::updateCosyVoiceServerUrl,
+                    onXttsUrlChange = viewModel::updateXttsServerUrl,
                 )
             }
         }

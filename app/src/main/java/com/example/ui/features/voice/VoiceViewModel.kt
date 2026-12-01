@@ -13,13 +13,16 @@ import com.example.core.media.MediaStoreSaver
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
 import com.example.core.voice.AudioBitDepth
+import com.example.core.voice.CloneEmotionStyle
 import com.example.core.voice.ClonedVoiceAnalysis
 import com.example.core.voice.GithubVoiceModelCatalog
 import com.example.core.voice.GithubVoiceModelManager
 import com.example.core.voice.GithubVoiceModelPack
 import com.example.core.voice.ModelPackStatus
 import com.example.core.voice.NeuralTtsEngine
+import com.example.core.voice.OpenVoiceAccentPreset
 import com.example.core.voice.PhrasingStyle
+import com.example.core.voice.Qwen3ParamSize
 import com.example.core.voice.StudioRoomPreset
 import com.example.core.voice.VoiceCategory
 import com.example.core.voice.VoiceEngineBackend
@@ -52,9 +55,12 @@ data class VoiceUiState(
     // Open-source GitHub model packs (Kokoro-82M & Piper VITS via sherpa-onnx)
     val modelPacks: List<ModelPackStatus> = emptyList(),
     val showModelsDrawer: Boolean = true,
-    // Self-hosted zero-shot clone server configuration (Coqui XTTS-v2 & Chatterbox)
-    val xttsServerUrl: String = "",
+    // Self-hosted zero-shot clone server configuration (Qwen3-TTS, Chatterbox Turbo, OpenVoice v2, CosyVoice 3, XTTS-v2)
+    val qwen3ServerUrl: String = "",
     val chatterboxServerUrl: String = "",
+    val openVoiceServerUrl: String = "",
+    val cosyVoiceServerUrl: String = "",
+    val xttsServerUrl: String = "",
     val activeReferenceWavPath: String? = null,
     val activeReferenceLabel: String? = null,
     // Voice cloning state (Mic & File Upload)
@@ -105,14 +111,12 @@ data class VoiceUiState(
                 VoiceEngineFilter.KOKORO -> v.engine == VoiceEngineBackend.KOKORO_LOCAL
                 VoiceEngineFilter.PIPER -> v.engine == VoiceEngineBackend.PIPER_LOCAL
                 VoiceEngineFilter.EDGE -> v.engine == VoiceEngineBackend.EDGE_NEURAL
-                VoiceEngineFilter.CLONE_SERVER ->
-                    v.engine == VoiceEngineBackend.SELF_HOSTED_XTTS ||
-                        v.engine == VoiceEngineBackend.SELF_HOSTED_CHATTERBOX ||
-                        v.isCloned
+                VoiceEngineFilter.CLONE_LLMS ->
+                    v.engine.isSelfHostedServer || v.isCloned
             }
             val categoryMatches = when (selectedCategory) {
                 VoiceCategory.ALL -> true
-                VoiceCategory.CLONED -> v.isCloned
+                VoiceCategory.CLONED -> v.isCloned || v.engine.isSelfHostedServer
                 else -> v.category == selectedCategory
             }
             engineMatches && categoryMatches
@@ -125,8 +129,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(
         VoiceUiState(
-            xttsServerUrl = prefs.getString(KEY_XTTS_URL, "").orEmpty(),
+            qwen3ServerUrl = prefs.getString(KEY_QWEN3_URL, "").orEmpty(),
             chatterboxServerUrl = prefs.getString(KEY_CHATTERBOX_URL, "").orEmpty(),
+            openVoiceServerUrl = prefs.getString(KEY_OPENVOICE_URL, "").orEmpty(),
+            cosyVoiceServerUrl = prefs.getString(KEY_COSYVOICE_URL, "").orEmpty(),
+            xttsServerUrl = prefs.getString(KEY_XTTS_URL, "").orEmpty(),
         ),
     )
     val uiState: StateFlow<VoiceUiState> = _uiState.asStateFlow()
@@ -179,7 +186,18 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectVoice(voiceId: String) {
-        _uiState.update { it.copy(selectedVoiceId = voiceId, errorMessage = null) }
+        _uiState.update { state ->
+            val qwenSize = when (voiceId) {
+                "qwen3_tts_0_6b" -> Qwen3ParamSize.SIZE_0_6B
+                "qwen3_tts_1_7b" -> Qwen3ParamSize.SIZE_1_7B
+                else -> state.params.qwenParamSize
+            }
+            state.copy(
+                selectedVoiceId = voiceId,
+                params = state.params.copy(qwenParamSize = qwenSize),
+                errorMessage = null,
+            )
+        }
     }
 
     fun updateScript(text: String) {
@@ -190,14 +208,70 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(cloneNameInput = name) }
     }
 
-    fun updateXttsServerUrl(url: String) {
-        prefs.edit().putString(KEY_XTTS_URL, url).apply()
-        _uiState.update { it.copy(xttsServerUrl = url, errorMessage = null) }
+    fun updateQwen3ServerUrl(url: String) {
+        prefs.edit().putString(KEY_QWEN3_URL, url).apply()
+        _uiState.update { it.copy(qwen3ServerUrl = url, errorMessage = null) }
     }
 
     fun updateChatterboxServerUrl(url: String) {
         prefs.edit().putString(KEY_CHATTERBOX_URL, url).apply()
         _uiState.update { it.copy(chatterboxServerUrl = url, errorMessage = null) }
+    }
+
+    fun updateOpenVoiceServerUrl(url: String) {
+        prefs.edit().putString(KEY_OPENVOICE_URL, url).apply()
+        _uiState.update { it.copy(openVoiceServerUrl = url, errorMessage = null) }
+    }
+
+    fun updateCosyVoiceServerUrl(url: String) {
+        prefs.edit().putString(KEY_COSYVOICE_URL, url).apply()
+        _uiState.update { it.copy(cosyVoiceServerUrl = url, errorMessage = null) }
+    }
+
+    fun updateXttsServerUrl(url: String) {
+        prefs.edit().putString(KEY_XTTS_URL, url).apply()
+        _uiState.update { it.copy(xttsServerUrl = url, errorMessage = null) }
+    }
+
+    fun selectQwenParamSize(size: Qwen3ParamSize) {
+        _uiState.update { state ->
+            val updatedVoiceId = if (state.selectedVoice.engine == VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS) {
+                if (size == Qwen3ParamSize.SIZE_0_6B) "qwen3_tts_0_6b" else "qwen3_tts_1_7b"
+            } else {
+                state.selectedVoiceId
+            }
+            state.copy(
+                selectedVoiceId = updatedVoiceId,
+                params = state.params.copy(qwenParamSize = size),
+            )
+        }
+    }
+
+    fun setChatterboxTurboMode(enabled: Boolean) {
+        _uiState.update { it.copy(params = it.params.copy(chatterboxTurboMode = enabled)) }
+    }
+
+    fun selectCloneEmotion(emotion: CloneEmotionStyle) {
+        _uiState.update {
+            it.copy(
+                params = it.params.copy(
+                    cloneEmotion = emotion,
+                    styleExaggeration = emotion.defaultExaggeration,
+                ),
+            )
+        }
+    }
+
+    fun selectCloneLanguage(langCode: String) {
+        _uiState.update { it.copy(params = it.params.copy(serverLanguage = langCode)) }
+    }
+
+    fun selectOpenVoiceAccent(accent: OpenVoiceAccentPreset) {
+        _uiState.update { it.copy(params = it.params.copy(openVoiceAccent = accent)) }
+    }
+
+    fun updateOpenVoiceRhythm(rhythm: Float) {
+        _uiState.update { it.copy(params = it.params.copy(openVoiceRhythmScale = rhythm.coerceIn(0.75f, 1.35f))) }
     }
 
     fun updateSpeed(speed: Float) {
@@ -509,8 +583,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
                     "voice_${voice.id}_${System.currentTimeMillis()}.wav",
                 )
                 val serverUrl = when (voice.engine) {
-                    VoiceEngineBackend.SELF_HOSTED_XTTS -> current.xttsServerUrl
+                    VoiceEngineBackend.SELF_HOSTED_QWEN3_TTS -> current.qwen3ServerUrl
                     VoiceEngineBackend.SELF_HOSTED_CHATTERBOX -> current.chatterboxServerUrl
+                    VoiceEngineBackend.SELF_HOSTED_OPENVOICE -> current.openVoiceServerUrl
+                    VoiceEngineBackend.SELF_HOSTED_COSYVOICE3 -> current.cosyVoiceServerUrl
+                    VoiceEngineBackend.SELF_HOSTED_XTTS -> current.xttsServerUrl
                     else -> ""
                 }
                 val refFile = (voice.referenceWavPath ?: current.activeReferenceWavPath)
@@ -727,7 +804,11 @@ class VoiceViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val PREFS_NAME = "clipper_voice_studio_prefs"
-        private const val KEY_XTTS_URL = "xtts_server_url"
+        private const val KEY_QWEN3_URL = "qwen3_server_url"
         private const val KEY_CHATTERBOX_URL = "chatterbox_server_url"
+        private const val KEY_OPENVOICE_URL = "openvoice_server_url"
+        private const val KEY_COSYVOICE_URL = "cosyvoice_server_url"
+        private const val KEY_XTTS_URL = "xtts_server_url"
     }
 }
+

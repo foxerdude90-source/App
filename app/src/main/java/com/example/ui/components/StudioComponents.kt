@@ -74,10 +74,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Translate
+
 @Composable
 fun ClipperTopBar(
     workspaceTitle: String,
     modifier: Modifier = Modifier,
+    languageShortCode: String? = null,
+    languageContentDescription: String = "Change language",
+    onLanguageClick: (() -> Unit)? = null,
 ) {
     Surface(
         color = StudioWhite,
@@ -87,13 +93,14 @@ fun ClipperTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.clipper_logo),
@@ -114,7 +121,43 @@ fun ClipperTopBar(
                             text = workspaceTitle,
                             style = MaterialTheme.typography.labelMedium,
                             color = InkSlate,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+
+                if (languageShortCode != null && onLanguageClick != null) {
+                    Surface(
+                        color = StudioSnow,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.75.dp, StudioBorder),
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .testTag("topbar_language_button")
+                            .clickable(onClick = onLanguageClick),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Translate,
+                                contentDescription = languageContentDescription,
+                                tint = ClipperIndigo,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = languageShortCode,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = InkObsidian,
+                            )
+                        }
                     }
                 }
             }
