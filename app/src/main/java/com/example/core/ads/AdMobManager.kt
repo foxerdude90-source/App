@@ -31,19 +31,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Thread-safe dual-network manager for Google Mobile Ads Next-Gen SDK + Start.io (`210676642`) + UMP Privacy Consent.
+ * Thread-safe dual-network manager for Google Mobile Ads Next-Gen SDK + Start.io (`210676642`) + Privacy Consent.
  *
- * - Runs UMP consent checks first so EEA/UK GDPR and US state privacy rules are satisfied.
- * - Initializes both GMA Next-Gen SDK and Start.io In-App SDK (`StartAppSDK`) with GDPR PAS & CCPA `IABUSPrivacy_String`.
+ * - Separates `_isSdkInitialized` (strictly for Google Mobile Ads Next-Gen SDK completion) from
+ *   `_isStartIoInitialized` so `AdView` / `AdSize` is never invoked before `MobileAds.initialize` finishes.
+ * - Manages a bottom-anchored privacy consent popup state (`showPrivacyConsentPopup`) instead of Start.io's
+ *   top-of-screen native dialog.
  * - Preloads and reloads Rewarded Ads across both AdMob and Start.io Rewarded Video with automatic waterfall fallback.
- * - Dispatches all UI callbacks back onto the Android Main thread.
- * - Gracefully no-ops inside Robolectric JVM unit tests.
  */
 object AdMobManager {
     private const val TAG = "ClipperAds"
+    private const val PRIVACY_PREFS_NAME = "clipper_ad_privacy_prefs"
+    private const val KEY_PAS_ANSWERED = "startio_pas_consent_answered"
+    private const val KEY_PAS_GRANTED = "startio_pas_consent_granted"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -58,6 +62,9 @@ object AdMobManager {
 
     private val _isStartIoInitialized = MutableStateFlow(false)
     val isStartIoInitialized: StateFlow<Boolean> = _isStartIoInitialized.asStateFlow()
+
+    private val _showPrivacyConsentPopup = MutableStateFlow(false)
+    val showPrivacyConsentPopup: StateFlow<Boolean> = _showPrivacyConsentPopup.asStateFlow()
 
     @Volatile
     private var preloadedRewardedAd: RewardedAd? = null
@@ -74,9 +81,29 @@ object AdMobManager {
     @Volatile
     private var appContextRef: Context? = null
 
+    @Volatile
+    private var activityRef: WeakReference<Activity>? = null
+
     fun isTestRuntime(): Boolean {
         val fp = Build.FINGERPRINT ?: ""
         return fp.equals("robolectric", ignoreCase = true)
+    }
+
+    /**
+     * Records the user's choice from the bottom-anchored privacy consent sheet and forwards
+     * the GDPR/PAS flag to Start.io (`StartAppSDK.setUserConsent`).
+     */
+    fun submitPrivacyConsent(context: Context, agreed: Boolean) {
+        val appContext = context.applicationContext
+        runCatching {
+            appContext.getSharedPreferences(PRIVACY_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PAS_ANSWERED, true)
+                .putBoolean(KEY_PAS_GRANTED, agreed)
+                .apply()
+        }
+        _showPrivacyConsentPopup.value = false
+        updateStartIoUserConsent(appContext, agreed)
     }
 
     /**
@@ -86,9 +113,20 @@ object AdMobManager {
     fun requestConsentAndInitialize(activity: Activity) {
         if (isTestRuntime()) return
         appContextRef = activity.applicationContext
+        activityRef = WeakReference(activity)
 
-        // Initialize Start.io (StartApp) In-App SDK immediately on main thread per Start.io documentation
-        initializeStartIoSdk(activity.applicationContext, personalizedConsent = true)
+        val prefs = runCatching {
+            activity.applicationContext.getSharedPreferences(PRIVACY_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        val hasAnsweredPas = prefs?.getBoolean(KEY_PAS_ANSWERED, false) ?: false
+        val savedPasGranted = prefs?.getBoolean(KEY_PAS_GRANTED, true) ?: true
+
+        if (!hasAnsweredPas) {
+            _showPrivacyConsentPopup.value = true
+        }
+
+        // Initialize Start.io (StartApp) In-App SDK on main thread
+        initializeStartIoSdk(activity.applicationContext, personalizedConsent = savedPasGranted)
 
         if (_isSdkInitialized.value) {
             preloadRewardedAd()
@@ -121,7 +159,6 @@ object AdMobManager {
                             Log.w(TAG, "UMP consent form warning: ${formError.message}")
                         }
                         val canRequest = consentInfo.canRequestAds()
-                        updateStartIoUserConsent(activity.applicationContext, canRequest)
                         if (canRequest) {
                             initializeMobileAdsSdk(activity.applicationContext)
                         } else {
@@ -150,10 +187,10 @@ object AdMobManager {
 
     /**
      * Initializes Start.io In-App Ads SDK (`210676642`):
-     * - Disables intrusive auto-splash ads so Clipper's startup flow is never hijacked.
+     * - Disables intrusive auto-splash and return ads so Clipper's startup flow is never hijacked.
      * - Enables Start.io test ads automatically in Debug builds (`StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG)`).
      * - Configures GDPR PAS consent and CCPA `IABUSPrivacy_String` ("1YNN").
-     * - Sets non-intrusive Auto-Interstitial rules (minimum 120s and 4 activities between transition ads).
+     * - NOTE: Never sets `_isSdkInitialized` here — `_isSdkInitialized` belongs strictly to Google Mobile Ads!
      */
     private fun initializeStartIoSdk(appContext: Context, personalizedConsent: Boolean) {
         if (isTestRuntime()) return
@@ -162,6 +199,7 @@ object AdMobManager {
         runOnMain {
             runCatching {
                 StartAppAd.disableSplash()
+                StartAppAd.disableAutoInterstitial()
                 StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG)
                 updateStartIoUserConsent(appContext, personalizedConsent)
                 StartAppSDK.getExtras(appContext)
@@ -174,7 +212,6 @@ object AdMobManager {
                         .setActivitiesBetweenAds(4),
                 )
                 _isStartIoInitialized.value = true
-                _isSdkInitialized.value = true
                 preloadStartIoRewardedAd()
             }.onFailure { err ->
                 Log.w(TAG, "Start.io SDK init warning: ${err.message}")
@@ -204,9 +241,11 @@ object AdMobManager {
                     appContext,
                     InitializationConfig.Builder(AdMobConfig.APP_ID).build(),
                 ) { _ ->
-                    _isSdkInitialized.value = true
-                    preloadRewardedAd()
-                    preloadStartIoRewardedAd()
+                    runOnMain {
+                        _isSdkInitialized.value = true
+                        preloadRewardedAd()
+                        preloadStartIoRewardedAd()
+                    }
                 }
             }.onFailure { err ->
                 Log.w(TAG, "MobileAds.initialize failed: ${err.message}")
@@ -218,12 +257,12 @@ object AdMobManager {
     fun isRewardedAdReady(): Boolean = preloadedRewardedAd != null || isStartIoRewardedReady
 
     /**
-     * Silently preloads the next Google AdMob Rewarded Ad in the background.
+     * Silently preloads the next Google AdMob Rewarded Ad in the background once GMA SDK is initialized.
      */
     fun preloadRewardedAd() {
         if (isTestRuntime()) return
         preloadStartIoRewardedAd()
-        if (!sdkInitStarted.get()) return
+        if (!_isSdkInitialized.value) return
         if (preloadedRewardedAd != null) return
         if (!isLoadingRewarded.compareAndSet(false, true)) return
 
@@ -257,7 +296,9 @@ object AdMobManager {
      */
     fun preloadStartIoRewardedAd() {
         if (isTestRuntime()) return
-        val ctx = appContextRef ?: return
+        val ctx = activityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+            ?: appContextRef
+            ?: return
         if (!_isStartIoInitialized.value) return
         if (isStartIoRewardedReady && preloadedStartIoRewardedAd != null) return
         if (!isLoadingStartIoRewarded.compareAndSet(false, true)) return
@@ -314,6 +355,7 @@ object AdMobManager {
             runOnMain(onUnavailable)
             return
         }
+        activityRef = WeakReference(activity)
 
         val admobAd = preloadedRewardedAd
         if (admobAd != null) {
@@ -430,4 +472,3 @@ object AdMobManager {
         }
     }
 }
-

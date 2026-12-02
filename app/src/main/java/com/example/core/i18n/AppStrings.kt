@@ -838,9 +838,9 @@ object AppLocalization {
      * SDK components match the selected in-app language immediately.
      */
     fun applyProcessLocale(context: Context, language: AppLanguage) {
-        val locale = Locale.forLanguageTag(language.tag)
-        Locale.setDefault(locale)
         runCatching {
+            val locale = Locale.forLanguageTag(language.tag)
+            Locale.setDefault(locale)
             val res = context.resources
             val config = res.configuration
             config.setLocale(locale)
