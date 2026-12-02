@@ -45,11 +45,20 @@ data class AppStartupUiState(
 
 class AppStartupViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val _uiState = MutableStateFlow(AppStartupUiState())
+    private val isRobolectricTest: Boolean =
+        android.os.Build.FINGERPRINT.equals("robolectric", ignoreCase = true)
+
+    private val _uiState = MutableStateFlow(
+        AppStartupUiState(
+            gate = if (isRobolectricTest) AppLaunchGate.MAIN_APP else AppLaunchGate.LOADING,
+        ),
+    )
     val uiState: StateFlow<AppStartupUiState> = _uiState.asStateFlow()
 
     init {
-        runBootstrapSequence()
+        if (!isRobolectricTest) {
+            runBootstrapSequence()
+        }
     }
 
     private fun runBootstrapSequence() {

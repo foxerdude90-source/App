@@ -785,22 +785,28 @@ fun VoiceScreen(
                 }
             }
 
-            // Open-Source Voice Cloning LLMs (Qwen3-TTS, Chatterbox Turbo, OpenVoice v2, CosyVoice 3, Coqui XTTS-v2)
+            // Open-Source Voice Cloning LLMs (Qwen3-TTS, Chatterbox Turbo, OpenVoice v2, CosyVoice 3)
             item {
-                SelfHostedCloneServerCard(
+                VoiceCloningLlmControlsCard(
                     params = state.params,
-                    qwen3ServerUrl = state.qwen3ServerUrl,
-                    chatterboxServerUrl = state.chatterboxServerUrl,
-                    openVoiceServerUrl = state.openVoiceServerUrl,
-                    cosyVoiceServerUrl = state.cosyVoiceServerUrl,
-                    xttsServerUrl = state.xttsServerUrl,
-                    activeReferenceLabel = state.activeReferenceLabel,
                     onSelectQwenParamSize = viewModel::selectQwenParamSize,
                     onToggleChatterboxTurbo = viewModel::setChatterboxTurboMode,
                     onSelectCloneEmotion = viewModel::selectCloneEmotion,
                     onSelectCloneLanguage = viewModel::selectCloneLanguage,
                     onSelectOpenVoiceAccent = viewModel::selectOpenVoiceAccent,
                     onUpdateOpenVoiceRhythm = viewModel::updateOpenVoiceRhythm,
+                )
+            }
+
+            // Optional Self-Hosted GPU Cloning Server Endpoints
+            item {
+                SelfHostedCloneServerCard(
+                    qwen3ServerUrl = state.qwen3ServerUrl,
+                    chatterboxServerUrl = state.chatterboxServerUrl,
+                    openVoiceServerUrl = state.openVoiceServerUrl,
+                    cosyVoiceServerUrl = state.cosyVoiceServerUrl,
+                    xttsServerUrl = state.xttsServerUrl,
+                    activeReferenceLabel = state.activeReferenceLabel,
                     onQwen3UrlChange = viewModel::updateQwen3ServerUrl,
                     onChatterboxUrlChange = viewModel::updateChatterboxServerUrl,
                     onOpenVoiceUrlChange = viewModel::updateOpenVoiceServerUrl,

@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -297,25 +299,14 @@ private fun ModelPackRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SelfHostedCloneServerCard(
+fun VoiceCloningLlmControlsCard(
     params: VoiceGenerationParams,
-    qwen3ServerUrl: String,
-    chatterboxServerUrl: String,
-    openVoiceServerUrl: String,
-    cosyVoiceServerUrl: String,
-    xttsServerUrl: String,
-    activeReferenceLabel: String?,
     onSelectQwenParamSize: (Qwen3ParamSize) -> Unit,
     onToggleChatterboxTurbo: (Boolean) -> Unit,
     onSelectCloneEmotion: (CloneEmotionStyle) -> Unit,
     onSelectCloneLanguage: (String) -> Unit,
     onSelectOpenVoiceAccent: (OpenVoiceAccentPreset) -> Unit,
     onUpdateOpenVoiceRhythm: (Float) -> Unit,
-    onQwen3UrlChange: (String) -> Unit,
-    onChatterboxUrlChange: (String) -> Unit,
-    onOpenVoiceUrlChange: (String) -> Unit,
-    onCosyVoiceUrlChange: (String) -> Unit,
-    onXttsUrlChange: (String) -> Unit,
 ) {
     StudioCard {
         Row(
@@ -323,7 +314,7 @@ fun SelfHostedCloneServerCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Outlined.Dns,
+                imageVector = Icons.Outlined.Memory,
                 contentDescription = null,
                 tint = ClipperMagenta,
                 modifier = Modifier.size(20.dp),
@@ -335,7 +326,7 @@ fun SelfHostedCloneServerCard(
                     color = InkObsidian,
                 )
                 Text(
-                    text = "Configure parameter size, 23-language cross-lingual cloning, emotional expression, accent & rhythm. Leave Server URLs blank for instant on-device reference matching.",
+                    text = "Configure 1.7B/0.6B parameter size, 23-language cross-lingual cloning, emotional expression, accent & rhythm.",
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSlate,
                 )
@@ -348,11 +339,11 @@ fun SelfHostedCloneServerCard(
             style = MaterialTheme.typography.labelLarge,
             color = InkObsidian,
         )
-        FlowRow(
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Qwen3ParamSize.entries.forEach { size ->
+            items(Qwen3ParamSize.entries) { size ->
                 ChoicePill(
                     text = "${size.label} (${size.vramHint})",
                     selected = params.qwenParamSize == size,
@@ -384,11 +375,11 @@ fun SelfHostedCloneServerCard(
                 tag = "voice_chatterbox_turbo_pill",
             )
         }
-        FlowRow(
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            CloneEmotionStyle.entries.forEach { emo ->
+            items(CloneEmotionStyle.entries) { emo ->
                 ChoicePill(
                     text = emo.label,
                     selected = params.cloneEmotion == emo,
@@ -406,11 +397,11 @@ fun SelfHostedCloneServerCard(
             style = MaterialTheme.typography.labelLarge,
             color = InkObsidian,
         )
-        FlowRow(
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            CloneLanguageCatalog.languages23.forEach { (code, name) ->
+            items(CloneLanguageCatalog.languages23, key = { it.first }) { (code, name) ->
                 ChoicePill(
                     text = "$name (${code.uppercase(Locale.US)})",
                     selected = params.cloneLanguageCode == code,
@@ -428,11 +419,11 @@ fun SelfHostedCloneServerCard(
             style = MaterialTheme.typography.labelLarge,
             color = InkObsidian,
         )
-        FlowRow(
+        LazyRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            OpenVoiceAccentPreset.entries.forEach { acc ->
+            items(OpenVoiceAccentPreset.entries) { acc ->
                 ChoicePill(
                     text = acc.label,
                     selected = params.openVoiceAccent == acc,
@@ -450,8 +441,48 @@ fun SelfHostedCloneServerCard(
             range = 0.75f..1.35f,
             onValueChange = onUpdateOpenVoiceRhythm,
         )
+    }
+}
 
-        // 5. Optional Self-Hosted GPU Server Endpoints
+@Composable
+fun SelfHostedCloneServerCard(
+    qwen3ServerUrl: String,
+    chatterboxServerUrl: String,
+    openVoiceServerUrl: String,
+    cosyVoiceServerUrl: String,
+    xttsServerUrl: String,
+    activeReferenceLabel: String?,
+    onQwen3UrlChange: (String) -> Unit,
+    onChatterboxUrlChange: (String) -> Unit,
+    onOpenVoiceUrlChange: (String) -> Unit,
+    onCosyVoiceUrlChange: (String) -> Unit,
+    onXttsUrlChange: (String) -> Unit,
+) {
+    StudioCard {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Dns,
+                contentDescription = null,
+                tint = ClipperMagenta,
+                modifier = Modifier.size(20.dp),
+            )
+            Column {
+                Text(
+                    text = "Self-Hosted Clone Servers (Qwen3-TTS, Chatterbox, OpenVoice, CosyVoice 3, XTTS-v2)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = InkObsidian,
+                )
+                Text(
+                    text = "Leave blank for instant On-Device Reference Matching, or enter your LAN/GPU server URL to stream uncompressed WAV.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkSlate,
+                )
+            }
+        }
+
         OutlinedTextField(
             value = qwen3ServerUrl,
             onValueChange = onQwen3UrlChange,
@@ -489,6 +520,24 @@ fun SelfHostedCloneServerCard(
         )
 
         OutlinedTextField(
+            value = xttsServerUrl,
+            onValueChange = onXttsUrlChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("voice_xtts_server_url_input"),
+            label = { Text("Coqui XTTS-v2 Server URL (coqui-ai/TTS)") },
+            placeholder = { Text("http://192.168.1.50:8020 (blank = On-Device Match)", color = InkMuted) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ClipperMagenta,
+                unfocusedBorderColor = StudioBorder,
+                focusedContainerColor = StudioSnow,
+                unfocusedContainerColor = StudioSnow,
+            ),
+        )
+
+        OutlinedTextField(
             value = openVoiceServerUrl,
             onValueChange = onOpenVoiceUrlChange,
             modifier = Modifier
@@ -514,24 +563,6 @@ fun SelfHostedCloneServerCard(
                 .testTag("voice_cosyvoice_server_url_input"),
             label = { Text("CosyVoice 3 Server URL (FunAudioLLM/CosyVoice)") },
             placeholder = { Text("http://192.168.1.50:50000 (blank = On-Device Match)", color = InkMuted) },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = ClipperMagenta,
-                unfocusedBorderColor = StudioBorder,
-                focusedContainerColor = StudioSnow,
-                unfocusedContainerColor = StudioSnow,
-            ),
-        )
-
-        OutlinedTextField(
-            value = xttsServerUrl,
-            onValueChange = onXttsUrlChange,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("voice_xtts_server_url_input"),
-            label = { Text("Coqui XTTS-v2 Server URL (coqui-ai/TTS)") },
-            placeholder = { Text("http://192.168.1.50:8020 (blank = On-Device Match)", color = InkMuted) },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(

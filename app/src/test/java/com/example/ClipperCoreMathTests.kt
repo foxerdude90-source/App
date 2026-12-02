@@ -1755,14 +1755,13 @@ class ClipperCoreMathTests {
         val openVoiceReq = com.example.core.voice.NeuralTtsEngine.buildOpenVoiceRequest(
             baseUrl = "http://192.168.1.50:7860",
             script = "Hello from OpenVoice v2",
-            language = "en",
-            accent = com.example.core.voice.OpenVoiceAccentPreset.EN_INDIA,
-            emotion = com.example.core.voice.CloneEmotionStyle.EXCITED,
-            rhythm = 1.05f,
+            accent = com.example.core.voice.OpenVoiceAccentPreset.EN_INDIA.accentCode,
+            emotion = com.example.core.voice.CloneEmotionStyle.EXCITED.apiTag,
+            rhythmScale = 1.05f,
             speed = 1.0f,
             referenceWavFile = null,
         )
-        assertEquals("http://192.168.1.50:7860/v1/openvoice/tts", openVoiceReq.url.toString())
+        assertEquals("http://192.168.1.50:7860/api/openvoice", openVoiceReq.url.toString())
 
         val cosyReq = com.example.core.voice.NeuralTtsEngine.buildCosyVoice3Request(
             baseUrl = "http://192.168.1.50:50000",
@@ -1771,7 +1770,7 @@ class ClipperCoreMathTests {
             speed = 1.0f,
             referenceWavFile = null,
         )
-        assertEquals("http://192.168.1.50:50000/inference_zero_shot", cosyReq.url.toString())
+        assertEquals("http://192.168.1.50:50000/v1/audio/speech", cosyReq.url.toString())
 
         // Verify Start.io (StartApp) App ID, Account ID, and 13 app-ads.txt authorized seller entries
         assertEquals("210676642", com.example.core.ads.AdMobConfig.STARTIO_APP_ID)
