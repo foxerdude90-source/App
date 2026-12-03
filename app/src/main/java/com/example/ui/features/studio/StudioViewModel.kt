@@ -39,6 +39,7 @@ enum class StudioToolId(
     val subtitle: String,
     val tag: String,
 ) {
+    LINK_BYPASS("Link Unshortener & Bypass", "Headless Chromium JS bypass, ad-tracker blocker, XHR/Fetch sniffer, Base64 & redirect tracer", "studio_tool_link_bypass"),
     SEO_TRENDS("SEO & Trends Finder", "Live Google Trends, multi-engine keywords, opportunity scores & URL audit", "studio_tool_seo_trends"),
     COMIC_SCRAPER("Comic / Manhwa Bot", "Reverse-sorted chapter crawler, smart pauses, resume log & zero-gap reader", "studio_tool_comic_scraper"),
     WEB_FETCHER("Universal Web Fetcher", "Fetch URL assets (3D/media), whole offline pages & HTML/CSS/JS code", "studio_tool_web_fetcher"),

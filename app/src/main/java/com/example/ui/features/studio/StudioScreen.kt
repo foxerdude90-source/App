@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MergeType
 import androidx.compose.material.icons.outlined.MusicNote
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.i18n.tr
 import com.example.core.media.EngineUpdateOutcome
 import com.example.core.media.EngineUpdateResult
 import com.example.core.media.MediaStoreSaver
@@ -88,6 +90,8 @@ import com.example.ui.features.audio.SongDownloaderScreen
 import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorScreen
 import com.example.ui.features.audio.SoundExtractorViewModel
+import com.example.ui.features.bypass.LinkBypassScreen
+import com.example.ui.features.bypass.LinkBypassViewModel
 import com.example.ui.features.captions.CaptionsScreen
 import com.example.ui.features.captions.CaptionsViewModel
 import com.example.ui.features.comic.ComicScraperScreen
@@ -136,6 +140,8 @@ fun StudioScreen(
     seoTrendsViewModel: SeoTrendsViewModel,
     comicScraperViewModel: ComicScraperViewModel,
     webFetcherViewModel: WebFetcherViewModel,
+    linkBypassViewModel: LinkBypassViewModel,
+    onSendUrlToDownloader: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -167,12 +173,27 @@ fun StudioScreen(
             .fillMaxSize()
             .background(StudioSnow),
     ) { activeTool ->
-        if (activeTool == StudioToolId.SEO_TRENDS) {
+        if (activeTool == StudioToolId.LINK_BYPASS) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
                 Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     ToolWorkspaceHeader(
-                        title = activeTool.title,
-                        subtitle = activeTool.subtitle,
+                        title = tr(activeTool.title),
+                        subtitle = tr(activeTool.subtitle),
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                LinkBypassScreen(
+                    viewModel = linkBypassViewModel,
+                    onSendToDownloader = onSendUrlToDownloader,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else if (activeTool == StudioToolId.SEO_TRENDS) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = tr(activeTool.title),
+                        subtitle = tr(activeTool.subtitle),
                         onBack = { viewModel.openTool(null) },
                     )
                 }
@@ -342,7 +363,7 @@ fun StudioScreen(
                                 ) {
                                     Icon(Icons.Outlined.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(stringResource(R.string.action_pick_video))
+                                    Text(tr("Pick Video"))
                                 }
 
                                 state.selectedVideo?.let { vid ->
@@ -432,6 +453,7 @@ fun StudioScreen(
                         StudioToolId.FRAME_GRABBER -> FrameGrabberWorkspace(state, viewModel)
                         StudioToolId.VIDEO_LOOPER -> VideoLooperWorkspace(state, viewModel)
                         StudioToolId.FORENSICS -> ForensicsWorkspace(state, viewModel)
+                        StudioToolId.LINK_BYPASS,
                         StudioToolId.SEO_TRENDS,
                         StudioToolId.COMIC_SCRAPER,
                         StudioToolId.WEB_FETCHER,
@@ -461,7 +483,8 @@ private fun ProLabHubGrid(
     modifier: Modifier = Modifier,
 ) {
     val tools = StudioToolId.entries.filterNot {
-        it == StudioToolId.SEO_TRENDS ||
+        it == StudioToolId.LINK_BYPASS ||
+            it == StudioToolId.SEO_TRENDS ||
             it == StudioToolId.COMIC_SCRAPER ||
             it == StudioToolId.WEB_FETCHER ||
             it == StudioToolId.MAPS ||
@@ -478,8 +501,8 @@ private fun ProLabHubGrid(
     ) {
         item {
             SectionHeader(
-                title = stringResource(R.string.studio_title),
-                subtitle = stringResource(R.string.studio_subtitle),
+                title = tr("Pro Media Lab"),
+                subtitle = tr("22 tools: Link Bypass, SEO & Trends, Comic/Manhwa Bot, Web Fetcher, 3D Maps & Studio."),
                 accentColor = ClipperCyan,
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -540,6 +563,20 @@ private fun ProLabHubGrid(
                 isUpdating = isUpdatingEngine,
                 result = engineUpdateResult,
                 onUpdateClick = onUpdateEngine,
+            )
+        }
+
+        // Featured Hero Tool: Smart Link Unshortener & Headless Chromium Bypass Lab
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.LINK_BYPASS,
+                icon = Icons.Outlined.LinkOff,
+                badge = "HEADLESS + FAST",
+                description = tr("Headless Chromium JS bypass, ad-tracker blocker, XHR/Fetch sniffer, Base64 & redirect tracer"),
+                accent = ClipperEmerald,
+                softBg = ClipperEmeraldSoft,
+                buttonTag = "studio_open_link_bypass_button",
+                onClick = { onSelectTool(StudioToolId.LINK_BYPASS) },
             )
         }
 
@@ -628,14 +665,14 @@ private fun StudioToolCard(
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = tool.title,
+                    text = tr(tool.title),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = InkObsidian,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = tool.subtitle,
+                    text = tr(tool.subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSlate,
                     maxLines = 2,
@@ -1096,6 +1133,7 @@ private fun FeaturedProToolBanner(
 }
 
 private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color> = when (tool) {
+    StudioToolId.LINK_BYPASS -> Triple(Icons.Outlined.LinkOff, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.SEO_TRENDS -> Triple(Icons.AutoMirrored.Outlined.TrendingUp, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.COMIC_SCRAPER -> Triple(Icons.Outlined.AutoStories, ClipperMagenta, ClipperMagentaSoft)
     StudioToolId.WEB_FETCHER -> Triple(Icons.Outlined.Language, ClipperCyan, ClipperCyanSoft)

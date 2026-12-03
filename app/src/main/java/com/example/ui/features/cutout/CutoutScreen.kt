@@ -82,6 +82,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.i18n.tr
 import com.example.core.cutout.CutoutBackgroundStyle
 import com.example.core.cutout.LassoMode
 import com.example.core.cutout.NormalizedPoint
@@ -140,8 +141,8 @@ fun CutoutScreen(
         ) {
             item {
                 SectionHeader(
-                    title = stringResource(R.string.cutout_title),
-                    subtitle = stringResource(R.string.cutout_subtitle),
+                    title = tr("AI Background Studio"),
+                    subtitle = tr("Subject AI multi-object isolation, edge de-fringing, precision lasso, magic wand & restore brush."),
                     accentColor = ClipperMagenta,
                 )
             }
@@ -166,7 +167,7 @@ fun CutoutScreen(
                         ) {
                             Icon(Icons.Outlined.Image, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_pick_image))
+                            Text(tr("Pick Image"))
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -488,7 +489,7 @@ fun CutoutScreen(
                         ) {
                             Icon(Icons.Outlined.PersonSearch, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.cutout_auto_portrait), color = InkObsidian)
+                            Text(tr("AI Portrait"), color = InkObsidian)
                         }
 
                         OutlinedButton(
@@ -579,7 +580,7 @@ fun CutoutScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         ChoicePill(
-                            text = stringResource(R.string.cutout_tool_lasso),
+                            text = tr("Lasso"),
                             selected = state.activeTool == CutoutTool.LASSO,
                             onClick = { viewModel.selectTool(CutoutTool.LASSO) },
                             icon = Icons.Outlined.Gesture,
@@ -588,7 +589,7 @@ fun CutoutScreen(
                             tag = "cutout_tool_lasso",
                         )
                         ChoicePill(
-                            text = stringResource(R.string.cutout_tool_wand),
+                            text = tr("Magic Wand"),
                             selected = state.activeTool == CutoutTool.MAGIC_WAND,
                             onClick = { viewModel.selectTool(CutoutTool.MAGIC_WAND) },
                             icon = Icons.Outlined.AutoFixHigh,
@@ -597,7 +598,7 @@ fun CutoutScreen(
                             tag = "cutout_tool_wand",
                         )
                         ChoicePill(
-                            text = stringResource(R.string.cutout_tool_erase),
+                            text = tr("Erase"),
                             selected = state.activeTool == CutoutTool.ERASE_BRUSH,
                             onClick = { viewModel.selectTool(CutoutTool.ERASE_BRUSH) },
                             icon = Icons.Outlined.CleaningServices,
@@ -606,7 +607,7 @@ fun CutoutScreen(
                             tag = "cutout_tool_erase",
                         )
                         ChoicePill(
-                            text = stringResource(R.string.cutout_tool_restore),
+                            text = tr("Restore"),
                             selected = state.activeTool == CutoutTool.RESTORE_BRUSH,
                             onClick = { viewModel.selectTool(CutoutTool.RESTORE_BRUSH) },
                             icon = Icons.Outlined.Brush,

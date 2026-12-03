@@ -576,20 +576,84 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("voice_card_edge_andrew").assertIsDisplayed()
 
-        // Verify Open-Source GitHub Models Manager and Uncompressed 24-bit PCM controls
-        composeTestRule.onNodeWithTag("voice_lazy_column")
-            .performScrollToNode(hasTestTag("voice_bitdepth_24"))
+        // Verify Tuning & PCM section via Voice Studio Sidebar
+        composeTestRule.onNodeWithTag("voice_sidebar_tuning").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("voice_bitdepth_24").assertIsDisplayed()
         composeTestRule.onNodeWithTag("voice_bitdepth_16").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("voice_pure_uncompressed_switch").assertIsDisplayed()
 
-        // Verify honest Self-Hosted XTTS-v2 & Chatterbox server configuration fields
+        // Verify Self-Hosted Clone Servers section via Voice Studio Sidebar
+        composeTestRule.onNodeWithTag("voice_sidebar_servers").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("voice_lazy_column")
             .performScrollToNode(hasTestTag("voice_xtts_server_url_input"))
         composeTestRule.onNodeWithTag("voice_xtts_server_url_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("voice_lazy_column")
             .performScrollToNode(hasTestTag("voice_chatterbox_server_url_input"))
         composeTestRule.onNodeWithTag("voice_chatterbox_server_url_input").assertIsDisplayed()
+    }
+
+    @Test
+    fun wholeAppTranslator_translatesMainScreensAcrossLanguages() {
+        val hi = com.example.core.i18n.AppLanguageCatalog.findByTag("hi")
+        val ja = com.example.core.i18n.AppLanguageCatalog.findByTag("ja")
+        val pl = com.example.core.i18n.AppLanguageCatalog.findByTag("pl")
+
+        assertEquals("मीडिया डाउनलोडर", com.example.core.i18n.WholeAppTranslator.translate(hi, "Media Downloader"))
+        assertEquals("メディアダウンローダー", com.example.core.i18n.WholeAppTranslator.translate(ja, "Media Downloader"))
+        assertEquals("Pobieranie mediów", com.example.core.i18n.WholeAppTranslator.translate(pl, "Media Downloader"))
+        assertEquals("स्टूडियो डेस्क", com.example.core.i18n.WholeAppTranslator.translate(hi, "Studio Desk"))
+    }
+
+    @Test
+    fun linkBypassEngine_extractsBase64MetaRefreshBlocksAdsAndStripsTrackers() {
+        org.junit.Assert.assertTrue(com.example.core.bypass.AdTrackerBlocklist.isBlockedUrl("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
+        org.junit.Assert.assertTrue(com.example.core.bypass.AdTrackerBlocklist.isBlockedUrl("https://cdn.popads.net/pop.js"))
+        org.junit.Assert.assertFalse(com.example.core.bypass.AdTrackerBlocklist.isBlockedUrl("https://github.com/openai/whisper"))
+
+        val (cleanUrl, stripped) = com.example.core.bypass.AdTrackerBlocklist.stripTrackingParams(
+            "https://example.org/watch?v=abc123&utm_source=twitter&fbclid=999"
+        )
+        assertEquals("https://example.org/watch?v=abc123", cleanUrl)
+        assertEquals(2, stripped.size)
+
+        // Base64 of "https://cdn.example.org/video.mp4"
+        val b64 = java.util.Base64.getEncoder().encodeToString("https://cdn.example.org/video.mp4".toByteArray())
+        val sampleHtml = """
+            <html><head><title>Please wait 5 seconds</title></head>
+            <body><script>var target = atob("$b64");</script></body></html>
+        """.trimIndent()
+        val analysis = com.example.core.bypass.LinkBypassEngine.analyzeRawHtmlForTargets("https://short.link/xyz", sampleHtml)
+        org.junit.Assert.assertTrue(analysis.looksLikeJsChallenge)
+        org.junit.Assert.assertTrue(analysis.signals.any { it.extractedUrl == "https://cdn.example.org/video.mp4" })
+    }
+
+    @Test
+    fun proLab_linkBypassToolOpensAndSwitchesStacksAndCodeExporter() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_link_bypass_button"))
+        composeTestRule.onNodeWithTag("studio_open_link_bypass_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("link_bypass_url_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("link_bypass_mode_headless_browser").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_adblock_switch").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("link_bypass_lazy_column")
+            .performScrollToNode(hasTestTag("link_bypass_code_exporter_header"))
+        composeTestRule.onNodeWithTag("link_bypass_code_exporter_header").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_export_playwright_js").assertIsDisplayed()
     }
 }

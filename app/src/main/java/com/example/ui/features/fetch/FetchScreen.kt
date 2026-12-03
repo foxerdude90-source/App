@@ -99,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.ads.AdMobManager
+import com.example.core.i18n.tr
 import com.example.core.media.FetchWorkspaceMode
 import com.example.core.media.MediaQualityOption
 import com.example.core.media.MediaStoreSaver
@@ -167,8 +168,8 @@ fun FetchScreen(
         ) {
             item {
                 SectionHeader(
-                    title = stringResource(R.string.fetch_title),
-                    subtitle = stringResource(R.string.fetch_subtitle),
+                    title = tr("Media Downloader"),
+                    subtitle = tr("Inspect formats with yt-dlp getInfo, select video or audio quality, and save directly to Downloads with live progress."),
                     accentColor = ClipperIndigo,
                 )
             }
@@ -181,16 +182,17 @@ fun FetchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     ChoicePill(
-                        text = FetchWorkspaceMode.SINGLE.label,
+                        text = tr("Single URL"),
                         selected = state.mode == FetchWorkspaceMode.SINGLE,
                         onClick = { viewModel.selectMode(FetchWorkspaceMode.SINGLE) },
                         icon = Icons.Outlined.Link,
                         tag = "fetch_mode_single",
                     )
+                    val batchBaseLabel = tr("Batch Queue")
                     val batchLabel = if (state.batchItems.isNotEmpty()) {
-                        "${FetchWorkspaceMode.BATCH.label} (${state.batchItems.size})"
+                        "$batchBaseLabel (${state.batchItems.size})"
                     } else {
-                        FetchWorkspaceMode.BATCH.label
+                        batchBaseLabel
                     }
                     ChoicePill(
                         text = batchLabel,
@@ -279,7 +281,7 @@ fun FetchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Media Link",
+                            text = tr("Media Link"),
                             style = MaterialTheme.typography.titleSmall,
                             color = InkObsidian,
                         )
@@ -302,12 +304,12 @@ fun FetchScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Cookie,
-                                    contentDescription = "Session Cookies",
+                                    contentDescription = tr("Session Cookies"),
                                     tint = if (state.hasSavedCookies) ClipperEmerald else InkSlate,
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = if (state.hasSavedCookies) "Session Active" else "Session Cookies",
+                                    text = if (state.hasSavedCookies) tr("Session Active") else tr("Session Cookies"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (state.hasSavedCookies) ClipperEmerald else InkSlate,
                                 )
@@ -323,7 +325,7 @@ fun FetchScreen(
                             .testTag("fetch_url_input"),
                         placeholder = {
                             Text(
-                                text = stringResource(R.string.fetch_url_placeholder),
+                                text = tr("Paste media URL (https://...)"),
                                 color = InkMuted,
                             )
                         },
@@ -416,7 +418,7 @@ fun FetchScreen(
                                     modifier = Modifier.size(18.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.fetch_button))
+                                Text(tr("Fetch Info"))
                             }
                         }
 

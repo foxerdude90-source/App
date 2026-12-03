@@ -175,8 +175,8 @@ enum class VoiceCategory(val label: String) {
 }
 
 enum class VoiceEngineFilter(val label: String) {
-    ALL("All Engines"),
-    CLONE_LLMS("Clone LLMs (Qwen3 / Chatterbox / OpenVoice)"),
+    ALL("All"),
+    CLONE_LLMS("Clone LLMs"),
     KOKORO("Kokoro-82M"),
     PIPER("Piper VITS"),
     EDGE("Edge-TTS"),

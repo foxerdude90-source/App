@@ -86,9 +86,11 @@ import com.example.core.i18n.AppLocalization
 import com.example.core.i18n.AppStrings
 import com.example.core.i18n.LocalAppLanguage
 import com.example.core.i18n.LocalAppStrings
+import com.example.core.i18n.tr
 import com.example.ui.components.ClipperTopBar
 import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorViewModel
+import com.example.ui.features.bypass.LinkBypassViewModel
 import com.example.ui.features.captions.CaptionsViewModel
 import com.example.ui.features.comic.ComicScraperViewModel
 import com.example.ui.features.compress.CompressViewModel
@@ -195,6 +197,7 @@ fun ClipperApp(
     seoTrendsViewModel: SeoTrendsViewModel = viewModel(),
     comicScraperViewModel: ComicScraperViewModel = viewModel(),
     webFetcherViewModel: WebFetcherViewModel = viewModel(),
+    linkBypassViewModel: LinkBypassViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val startupState by startupViewModel.uiState.collectAsStateWithLifecycle()
@@ -255,6 +258,7 @@ fun ClipperApp(
                             seoTrendsViewModel = seoTrendsViewModel,
                             comicScraperViewModel = comicScraperViewModel,
                             webFetcherViewModel = webFetcherViewModel,
+                            linkBypassViewModel = linkBypassViewModel,
                         )
                     }
                 }
@@ -321,14 +325,14 @@ private fun BottomPrivacyConsentCard(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "We care about your privacy",
+                            text = tr("We care about your privacy"),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                             ),
                             color = InkObsidian,
                         )
                         Text(
-                            text = "Privacy Policy",
+                            text = tr("Privacy Policy"),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 textDecoration = TextDecoration.Underline,
                                 fontWeight = FontWeight.SemiBold,
@@ -349,7 +353,7 @@ private fun BottomPrivacyConsentCard(
                 }
 
                 Text(
-                    text = "Start.io Services are embedded in this App. To help support the App and show relevant content & ads, Start.io may collect device and network signals when you agree.",
+                    text = tr("Start.io Services are embedded in this App. To help support the App and show relevant content & ads, Start.io may collect device and network signals when you agree."),
                     style = MaterialTheme.typography.bodySmall,
                     color = InkSlate,
                 )
@@ -368,7 +372,7 @@ private fun BottomPrivacyConsentCard(
                             .testTag("privacy_disagree_button"),
                     ) {
                         Text(
-                            text = "Disagree",
+                            text = tr("Disagree"),
                             style = MaterialTheme.typography.labelLarge,
                             color = InkSlate,
                         )
@@ -385,7 +389,7 @@ private fun BottomPrivacyConsentCard(
                             .testTag("privacy_agree_button"),
                     ) {
                         Text(
-                            text = "Agree",
+                            text = tr("Agree"),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 fontWeight = FontWeight.Bold,
                             ),
@@ -417,6 +421,7 @@ private fun ClipperMainWorkspace(
     seoTrendsViewModel: SeoTrendsViewModel,
     comicScraperViewModel: ComicScraperViewModel,
     webFetcherViewModel: WebFetcherViewModel,
+    linkBypassViewModel: LinkBypassViewModel,
 ) {
     val strings = LocalAppStrings.current
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
@@ -515,10 +520,16 @@ private fun ClipperMainWorkspace(
                         seoTrendsViewModel = seoTrendsViewModel,
                         comicScraperViewModel = comicScraperViewModel,
                         webFetcherViewModel = webFetcherViewModel,
+                        linkBypassViewModel = linkBypassViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
                             musicDetectorViewModel.preloadSocialUrlAndScan(url)
+                        },
+                        onSendUrlToDownloader = { cleanUrl ->
+                            fetchViewModel.onUrlChanged(cleanUrl)
+                            studioViewModel.openTool(null)
+                            activeTab = ClipperTab.FETCH
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -599,10 +610,16 @@ private fun ClipperMainWorkspace(
                     seoTrendsViewModel = seoTrendsViewModel,
                     comicScraperViewModel = comicScraperViewModel,
                     webFetcherViewModel = webFetcherViewModel,
+                    linkBypassViewModel = linkBypassViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
                         musicDetectorViewModel.preloadSocialUrlAndScan(url)
+                    },
+                    onSendUrlToDownloader = { cleanUrl ->
+                        fetchViewModel.onUrlChanged(cleanUrl)
+                        studioViewModel.openTool(null)
+                        activeTab = ClipperTab.FETCH
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -631,7 +648,9 @@ private fun ClipperTabContent(
     seoTrendsViewModel: SeoTrendsViewModel,
     comicScraperViewModel: ComicScraperViewModel,
     webFetcherViewModel: WebFetcherViewModel,
+    linkBypassViewModel: LinkBypassViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
+    onSendUrlToDownloader: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     AnimatedContent(
@@ -664,6 +683,8 @@ private fun ClipperTabContent(
                 seoTrendsViewModel = seoTrendsViewModel,
                 comicScraperViewModel = comicScraperViewModel,
                 webFetcherViewModel = webFetcherViewModel,
+                linkBypassViewModel = linkBypassViewModel,
+                onSendUrlToDownloader = onSendUrlToDownloader,
                 modifier = Modifier.fillMaxSize(),
             )
         }

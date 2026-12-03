@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.i18n.tr
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.VideoFpsPreset
 import com.example.core.upscale.UpscaleCodec
@@ -126,8 +127,8 @@ fun UpscaleScreen(
         ) {
             item {
                 SectionHeader(
-                    title = stringResource(R.string.upscale_title),
-                    subtitle = stringResource(R.string.upscale_subtitle),
+                    title = tr("GPU Video Upscaler"),
+                    subtitle = tr("16-tap Catmull-Rom super-resolution, bilateral denoise & AMD FidelityFX CAS sharpening on GPU."),
                     accentColor = ClipperIndigo,
                 )
             }
@@ -153,7 +154,7 @@ fun UpscaleScreen(
                         ) {
                             Icon(Icons.Outlined.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.action_pick_video))
+                            Text(tr("Pick Video"))
                         }
 
                         state.previewResult?.let { prev ->
@@ -559,7 +560,7 @@ fun UpscaleScreen(
                                 text = if (state.sourceVideo != null) {
                                     "Upscale to ${state.targetWidth}×${state.targetHeight}"
                                 } else {
-                                    stringResource(R.string.upscale_start_button)
+                                    tr("Upscale & Save Video")
                                 },
                                 fontWeight = FontWeight.SemiBold,
                             )
