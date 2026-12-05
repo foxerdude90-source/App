@@ -141,7 +141,7 @@ object AudioPcmDecoder {
                 start()
             }
 
-            val maxFrames = ((maxDurationMs / 1000.0) * sampleRate).toInt().coerceIn(sampleRate, sampleRate * 30)
+            val maxFrames = ((maxDurationMs / 1000.0) * sampleRate).toInt().coerceIn(sampleRate, sampleRate * 120)
             val leftOut = FloatArray(maxFrames)
             val rightOut = if (channels >= 2) FloatArray(maxFrames) else null
             var writtenFrames = 0
@@ -312,6 +312,160 @@ object AudioPcmDecoder {
             runCatching { recorder.release() }
         }
         collected.copyOf(written)
+    }
+
+    /**
+     * Continuously captures live ambient/music audio via `AudioRecord` for as long as available
+     * (up to [maxDurationSec], default 120 seconds) until [shouldStop] returns `true` or the
+     * coroutine is cancelled.
+     *
+     * Computes live RMS, 32-band FFT bars, real-time spectral-flux beat pulses, live BPM estimate,
+     * and running beat count while recording.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun recordMicrophoneUntilStopped(
+        maxDurationSec: Float = 120f,
+        sampleRateHz: Int = 16000,
+        shouldStop: () -> Boolean,
+        onLiveMeter: (
+            elapsedSec: Float,
+            rmsLevel: Float,
+            spectrumBars: FloatArray,
+            beatPulse: Float,
+            liveBpm: Float,
+            liveBeatCount: Int,
+        ) -> Unit,
+    ): FloatArray = withContext(Dispatchers.IO) {
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val encoding = AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioRecord.getMinBufferSize(sampleRateHz, channelConfig, encoding).coerceAtLeast(4096)
+        val bufferSize = minBuf * 2
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.MIC,
+            sampleRateHz,
+            channelConfig,
+            encoding,
+            bufferSize,
+        ).let { rec ->
+            if (rec.state == AudioRecord.STATE_INITIALIZED) rec
+            else {
+                rec.release()
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    sampleRateHz,
+                    channelConfig,
+                    encoding,
+                    bufferSize,
+                )
+            }
+        }
+
+        require(recorder.state == AudioRecord.STATE_INITIALIZED) {
+            "Microphone could not be initialized. Check RECORD_AUDIO permission."
+        }
+
+        val maxSamples = (maxDurationSec.coerceIn(3f, 180f) * sampleRateHz).toInt()
+        val chunks = ArrayList<FloatArray>(256)
+        var totalWritten = 0
+        val chunkShort = ShortArray(1024)
+
+        // Real-time multi-band beat tracker state
+        var prevBars = FloatArray(32)
+        var emaFlux = 0.08f
+        var beatPulse = 0f
+        var lastBeatSec = -1f
+        val beatTimesSec = ArrayList<Float>(256)
+        var liveBpm = 0f
+
+        try {
+            recorder.startRecording()
+            while (totalWritten < maxSamples && !shouldStop() && currentCoroutineContext().isActive) {
+                val toRead = min(chunkShort.size, maxSamples - totalWritten)
+                val read = recorder.read(chunkShort, 0, toRead)
+                if (read > 0) {
+                    val fChunk = FloatArray(read)
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val f = chunkShort[i] / 32768f
+                        fChunk[i] = f
+                        sumSq += f * f
+                    }
+                    chunks.add(fChunk)
+                    totalWritten += read
+
+                    val elapsedSec = totalWritten.toFloat() / sampleRateHz.toFloat()
+                    val rms = sqrt(sumSq / read).toFloat()
+                    val bars = AudioAcousticDspEngine.computeLiveSpectrumBars(
+                        pcm = fChunk,
+                        sampleRateHz = sampleRateHz,
+                        bandCount = 32,
+                    )
+
+                    // Weighted low+mid spectral flux for real-time beat onset detection
+                    var flux = 0f
+                    for (b in 0 until bars.size) {
+                        val diff = (bars[b] - prevBars[b]).coerceAtLeast(0f)
+                        val weight = when {
+                            b < 6 -> 2.2f   // Kick / sub-bass
+                            b < 16 -> 1.3f  // Snare / percussion body
+                            else -> 0.65f   // Hi-hats
+                        }
+                        flux += diff * weight
+                    }
+                    prevBars = bars
+                    emaFlux = emaFlux * 0.84f + flux * 0.16f
+
+                    val isBeat = flux > (emaFlux * 1.48f + 0.35f) &&
+                        rms > 0.015f &&
+                        (elapsedSec - lastBeatSec) >= 0.27f
+
+                    if (isBeat) {
+                        beatPulse = 1.0f
+                        lastBeatSec = elapsedSec
+                        beatTimesSec.add(elapsedSec)
+                        if (beatTimesSec.size >= 4) {
+                            val recent = beatTimesSec.takeLast(14)
+                            val intervals = ArrayList<Float>(recent.size - 1)
+                            for (k in 1 until recent.size) {
+                                val dt = recent[k] - recent[k - 1]
+                                if (dt in 0.27f..1.15f) intervals.add(dt)
+                            }
+                            if (intervals.size >= 3) {
+                                intervals.sort()
+                                val medianIbi = intervals[intervals.size / 2]
+                                var estBpm = 60f / medianIbi
+                                while (estBpm < 65f) estBpm *= 2f
+                                while (estBpm > 188f) estBpm *= 0.5f
+                                liveBpm = if (liveBpm <= 1f) estBpm else liveBpm * 0.65f + estBpm * 0.35f
+                            }
+                        }
+                    } else {
+                        beatPulse = (beatPulse * 0.72f).coerceAtLeast(0f)
+                    }
+
+                    onLiveMeter(
+                        elapsedSec,
+                        (rms * 3.2f).coerceIn(0f, 1f),
+                        bars,
+                        beatPulse,
+                        liveBpm,
+                        beatTimesSec.size,
+                    )
+                }
+            }
+        } finally {
+            runCatching { recorder.stop() }
+            runCatching { recorder.release() }
+        }
+
+        val combined = FloatArray(totalWritten)
+        var dst = 0
+        for (c in chunks) {
+            System.arraycopy(c, 0, combined, dst, c.size)
+            dst += c.size
+        }
+        combined
     }
 
     /**

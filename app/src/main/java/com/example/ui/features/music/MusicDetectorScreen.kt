@@ -178,7 +178,7 @@ fun MusicDetectorScreen(
             ?.firstOrNull()
             ?.trim()
         if (!spoken.isNullOrBlank()) {
-            viewModel.searchByVocalLyrics(spoken)
+            viewModel.appendCapturedLyrics(spoken)
         }
     }
 
@@ -256,26 +256,32 @@ fun MusicDetectorScreen(
                             LiveMicCapturePanel(
                                 isListening = state.isListeningMic,
                                 isAnalyzing = state.isAnalyzing,
+                                isContinuousCapture = state.isContinuousCapture,
                                 elapsedSec = state.micElapsedSec,
                                 targetDurationSec = state.listenDurationSec,
                                 rmsLevel = state.liveRmsLevel,
-                                spectrumBars = state.liveSpectrumBars,
-                                onDurationChange = viewModel::setListenDurationSec,
-                                onStartOrStop = {
-                                    if (state.isListeningMic || state.isAnalyzing) {
-                                        viewModel.cancelActiveScan()
-                                    } else {
-                                        val hasPerm = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasPerm) {
-                                            viewModel.startLiveMicDetection()
-                                        } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                beatPulse = state.liveBeatPulse,
+                                liveBpm = state.liveDetectedBpm,
+                                liveBeatCount = state.liveBeatCount,
+                                onSelectCaptureMode = viewModel::setCaptureMode,
+                                onStartOrStopAndResearch = {
+                                    when {
+                                        state.isListeningMic -> viewModel.stopMicAndStartResearch()
+                                        state.isAnalyzing -> viewModel.cancelActiveScan()
+                                        else -> {
+                                            val hasPerm = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO,
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (hasPerm) {
+                                                viewModel.startLiveMicDetection()
+                                            } else {
+                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
                                         }
                                     }
                                 },
+                                onCancelCapture = viewModel::cancelActiveScan,
                             )
                         }
 
@@ -334,7 +340,7 @@ fun MusicDetectorScreen(
                         MusicInputMode.LOCAL_FILE -> {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
-                                    text = "Pick any local video or audio clip (MP4, M4A, MP3, WAV, OGG) and target any 2–4 second musical or vocal snippet.",
+                                    text = "Pick any local video or audio clip (MP4, M4A, MP3, WAV, OGG). Clipper decodes up to 2 full minutes, tracks beats, and runs Deep Internal Research.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = InkSlate,
                                 )
@@ -431,6 +437,24 @@ fun MusicDetectorScreen(
                 }
             }
 
+            // 3B. Detailed Beat Grid, BPM & 3-Band Percussion Breakdown Card
+            state.beatProfile?.takeIf { it.beatCount > 0 || it.bpm > 0f }?.let { profile ->
+                item {
+                    BeatAndRhythmBreakdownCard(profile = profile)
+                }
+            }
+
+            // 3C. Live & Completed 6-Stage Deep Internal Song Research Trace Card
+            if (state.researchSteps.isNotEmpty() || state.researchReport != null) {
+                item {
+                    DeepResearchTraceCard(
+                        steps = state.researchSteps,
+                        report = state.researchReport,
+                        isRunning = state.isAnalyzing,
+                    )
+                }
+            }
+
             // 4. DSP Noise Reduction, Vocal/Instrumental Isolator & 2–4s Peak Window Lab
             item {
                 StudioCard {
@@ -452,7 +476,11 @@ fun MusicDetectorScreen(
                         }
                         Surface(color = ClipperCyanSoft, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = "2–4s ENGINE",
+                                text = if (state.hasLoadedAudio) {
+                                    "FULL ${String.format(Locale.US, "%.0f", state.loadedDurationSec)}s DSP"
+                                } else {
+                                    "FULL SAMPLE DSP"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                                 color = ClipperCyan,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -517,7 +545,7 @@ fun MusicDetectorScreen(
                                     ) {
                                         Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = ClipperAmber, modifier = Modifier.size(14.dp))
                                         Text(
-                                            text = "Auto Best 3.5s",
+                                            text = "Auto Best Hook",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = ClipperAmber,
                                         )
@@ -556,7 +584,7 @@ fun MusicDetectorScreen(
                                     Text(if (state.isPlayingDspPreview) "Stop Audio" else "Hear Cleaned")
                                 }
                                 Button(
-                                    onClick = viewModel::rescanSelectedWindow,
+                                    onClick = { viewModel.rescanSelectedWindow(fullSample = false) },
                                     enabled = !state.isAnalyzing,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = ButtonDefaults.buttonColors(
@@ -572,66 +600,112 @@ fun MusicDetectorScreen(
                                     Text("Re-Scan Clip")
                                 }
                             }
+
+                            Button(
+                                onClick = { viewModel.rescanSelectedWindow(fullSample = true) },
+                                enabled = !state.isAnalyzing,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ClipperIndigo,
+                                    contentColor = StudioWhite,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("music_deep_research_full_button"),
+                            ) {
+                                Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Deep Research Full ${String.format(Locale.US, "%.0f", state.loadedDurationSec)}s Sample")
+                            }
                         }
                     }
 
-                    // Vocal Lyric Phrase-to-Song Rescue Bar (for buzzy/noisy vocal snippets)
+                    // Detailed Multi-Line Lyric Capture & Combined Deep Research
                     HorizontalDivider(color = StudioBorder)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Detailed Lyric Capture & Deep Research",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = InkObsidian,
+                            )
+                            if (state.lyricInput.isNotBlank()) {
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ClipperRose,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { viewModel.clearCapturedLyrics() }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = "Vocal Lyric Match (for noisy / buzzy vocals)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = InkObsidian,
+                            text = "Capture full lines, chorus phrases, or verses. Each mic tap appends more lines and combines them with your beats & audio for Deep Research.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSlate,
+                        )
+                        OutlinedTextField(
+                            value = state.lyricInput,
+                            onValueChange = viewModel::onLyricInputChanged,
+                            placeholder = { Text("Speak, sing, or paste detailed lyrics (multiple lines supported)...") },
+                            minLines = 2,
+                            maxLines = 5,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ClipperIndigo,
+                                unfocusedBorderColor = StudioBorder,
+                                focusedContainerColor = StudioSnow,
+                                unfocusedContainerColor = StudioSnow,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("music_lyric_input"),
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            OutlinedTextField(
-                                value = state.lyricInput,
-                                onValueChange = viewModel::onLyricInputChanged,
-                                placeholder = { Text("Type or dictate heard lyrics...") },
-                                singleLine = true,
+                            OutlinedButton(
+                                onClick = {
+                                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                        putExtra(RecognizerIntent.EXTRA_PROMPT, "Sing or speak detailed song lyrics...")
+                                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3500L)
+                                    }
+                                    runCatching { speechLyricLauncher.launch(intent) }
+                                },
                                 shape = RoundedCornerShape(12.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = ClipperIndigo,
-                                    unfocusedBorderColor = StudioBorder,
-                                    focusedContainerColor = StudioSnow,
-                                    unfocusedContainerColor = StudioSnow,
+                                border = BorderStroke(1.dp, ClipperMagenta.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("music_dictate_lyrics_button"),
+                            ) {
+                                Icon(Icons.Outlined.RecordVoiceOver, contentDescription = "Capture lyrics", tint = ClipperMagenta, modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Capture Lyrics", color = ClipperMagenta, maxLines = 1)
+                            }
+                            Button(
+                                onClick = { viewModel.searchByVocalLyrics() },
+                                enabled = !state.isAnalyzing && (state.lyricInput.trim().length >= 4 || state.hasLoadedAudio),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ClipperIndigo,
+                                    contentColor = StudioWhite,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("music_lyric_input"),
-                            )
-                            Surface(
-                                color = ClipperMagentaSoft,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, ClipperMagenta.copy(alpha = 0.3f)),
+                                    .testTag("music_search_lyrics_button"),
                             ) {
-                                IconButton(
-                                    onClick = {
-                                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                            putExtra(RecognizerIntent.EXTRA_PROMPT, "Sing or speak a lyric line...")
-                                        }
-                                        runCatching { speechLyricLauncher.launch(intent) }
-                                    },
-                                    modifier = Modifier.testTag("music_dictate_lyrics_button"),
-                                ) {
-                                    Icon(Icons.Outlined.RecordVoiceOver, contentDescription = "Dictate lyrics", tint = ClipperMagenta)
-                                }
-                            }
-                            Surface(
-                                color = ClipperIndigo,
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                IconButton(
-                                    onClick = { viewModel.searchByVocalLyrics() },
-                                    modifier = Modifier.testTag("music_search_lyrics_button"),
-                                ) {
-                                    Icon(Icons.Outlined.Search, contentDescription = "Match lyrics", tint = StudioWhite)
-                                }
+                                Icon(Icons.Outlined.Search, contentDescription = "Deep research lyrics", modifier = Modifier.size(17.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Deep Research", maxLines = 1)
                             }
                         }
                     }
@@ -929,21 +1003,26 @@ fun MusicDetectorScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LiveMicCapturePanel(
     isListening: Boolean,
     isAnalyzing: Boolean,
+    isContinuousCapture: Boolean,
     elapsedSec: Float,
     targetDurationSec: Float,
     rmsLevel: Float,
-    spectrumBars: FloatArray,
-    onDurationChange: (Float) -> Unit,
-    onStartOrStop: () -> Unit,
+    beatPulse: Float,
+    liveBpm: Float,
+    liveBeatCount: Int,
+    onSelectCaptureMode: (continuous: Boolean, durationSec: Float) -> Unit,
+    onStartOrStopAndResearch: () -> Unit,
+    onCancelCapture: () -> Unit,
 ) {
     val infinite = rememberInfiniteTransition(label = "mic_pulse")
     val pulse by infinite.animateFloat(
         initialValue = 1.0f,
-        targetValue = 1.18f,
+        targetValue = 1.16f,
         animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
         label = "mic_pulse_scale",
     )
@@ -955,23 +1034,24 @@ private fun LiveMicCapturePanel(
     ) {
         Box(
             modifier = Modifier
-                .size(126.dp)
+                .size(138.dp)
                 .testTag("music_live_mic_button")
                 .clip(CircleShape)
-                .clickable(onClick = onStartOrStop),
+                .clickable(onClick = onStartOrStopAndResearch),
             contentAlignment = Alignment.Center,
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val baseR = size.minDimension * 0.36f
-                val activeScale = if (isListening) pulse + rmsLevel * 0.25f else 1f
+                val baseR = size.minDimension * 0.35f
+                val activeScale = if (isListening) pulse + rmsLevel * 0.22f + beatPulse * 0.24f else 1f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            (if (isListening) ClipperCyanBright else ClipperIndigo).copy(alpha = 0.30f),
+                            (if (beatPulse > 0.35f) ClipperMagenta else if (isListening) ClipperCyanBright else ClipperIndigo)
+                                .copy(alpha = if (isListening) 0.36f else 0.26f),
                             Color.Transparent,
                         ),
                     ),
-                    radius = (baseR * activeScale * 1.35f).coerceAtMost(size.minDimension * 0.5f),
+                    radius = (baseR * activeScale * 1.40f).coerceAtMost(size.minDimension * 0.5f),
                 )
                 drawCircle(
                     brush = Brush.linearGradient(
@@ -983,48 +1063,99 @@ private fun LiveMicCapturePanel(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     imageVector = if (isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                    contentDescription = if (isListening) "Stop listening" else "Start listening",
+                    contentDescription = if (isListening) "Stop and research song" else "Start listening",
                     tint = StudioWhite,
                     modifier = Modifier.size(30.dp),
                 )
                 Text(
-                    text = if (isListening) String.format(Locale.US, "%.1fs", elapsedSec) else "DETECT",
+                    text = if (isListening) String.format(Locale.US, "%.1fs", elapsedSec) else "LISTEN",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono, fontWeight = FontWeight.Bold),
                     color = StudioWhite,
                 )
+                if (isListening) {
+                    Text(
+                        text = "RESEARCH",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                        color = StudioWhite.copy(alpha = 0.88f),
+                    )
+                }
+            }
+        }
+
+        // Live Beat & Tempo Telemetry Pills while recording
+        if (isListening) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                TelemetryChip(
+                    "Sample",
+                    if (isContinuousCapture) "${String.format(Locale.US, "%.1f", elapsedSec)}s / Unlimited"
+                    else "${String.format(Locale.US, "%.1f", elapsedSec)}s / ${targetDurationSec.toInt()}s",
+                    ClipperIndigo,
+                    ClipperIndigoSoft,
+                )
+                TelemetryChip(
+                    "Beats",
+                    "$liveBeatCount caught",
+                    ClipperMagenta,
+                    ClipperMagentaSoft,
+                )
+                if (liveBpm > 0f) {
+                    TelemetryChip(
+                        "Live BPM",
+                        String.format(Locale.US, "%.0f", liveBpm),
+                        ClipperCyan,
+                        ClipperCyanSoft,
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onCancelCapture,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, ClipperRose.copy(alpha = 0.35f)),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            ) {
+                Text("Cancel Capture", style = MaterialTheme.typography.labelSmall, color = ClipperRose)
             }
         }
 
         Text(
             text = when {
-                isListening -> "Listening to ambient music..."
-                isAnalyzing -> "Identifying music..."
-                else -> "Tap to identify any song playing around you from a 3–10s sample"
+                isListening -> "Recording full sample & tracking beats live — tap circle when ready to run Deep Internal Research"
+                isAnalyzing -> "Running 6-stage Deep Internal Song Research..."
+                isContinuousCapture -> "Unlimited sample mode: record as long as available (up to 2 min), then tap Stop to research everywhere"
+                else -> "Auto-capture up to ${targetDurationSec.toInt()}s, track beats & lyrics, and run Deep Internal Research"
             },
             style = MaterialTheme.typography.bodySmall,
             color = InkSlate,
         )
 
         if (!isListening && !isAnalyzing) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Capture Length", style = MaterialTheme.typography.labelSmall, color = InkSlate)
-                    Text(
-                        text = "${targetDurationSec.toInt()} seconds",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                        color = ClipperIndigo,
+            val presets = listOf(
+                Triple("Unlimited", true, 120f),
+                Triple("12s", false, 12f),
+                Triple("30s", false, 30f),
+                Triple("60s", false, 60f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                presets.forEach { (label, cont, sec) ->
+                    val selected = if (cont) isContinuousCapture else (!isContinuousCapture && targetDurationSec.toInt() == sec.toInt())
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectCaptureMode(cont, sec) },
+                        label = { Text(label) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ClipperIndigoSoft,
+                            selectedLabelColor = ClipperIndigo,
+                        ),
                     )
                 }
-                Slider(
-                    value = targetDurationSec,
-                    onValueChange = onDurationChange,
-                    valueRange = 3f..10f,
-                    steps = 6,
-                    colors = SliderDefaults.colors(thumbColor = ClipperIndigo, activeTrackColor = ClipperIndigo),
-                )
             }
         }
     }

@@ -656,4 +656,80 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("link_bypass_export_playwright_js").assertIsDisplayed()
     }
+
+    @Test
+    fun proLab_allSevenPersonalIntelligencePagesOpenAndNavigateCleanly() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        val pages = listOf(
+            "studio_open_local_assistant_button" to "local_assistant_screen",
+            "studio_open_gallery_memory_button" to "gallery_memory_screen",
+            "studio_open_notification_inbox_button" to "notification_inbox_screen",
+            "studio_open_storage_forensics_button" to "storage_forensics_screen",
+            "studio_open_pdf_studio_button" to "pdf_studio_screen",
+            "studio_open_personal_vault_button" to "personal_vault_lock_screen",
+            "studio_open_file_workspace_button" to "file_workspace_screen",
+        )
+
+        pages.forEach { (openTag, screenTag) ->
+            composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+                .performScrollToNode(hasTestTag(openTag))
+            composeTestRule.onNodeWithTag(openTag).performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag(screenTag).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("studio_back_button").performClick()
+            composeTestRule.waitForIdle()
+        }
+    }
+
+    @Test
+    fun proLab_autoStepWallAutomationOpensInWebFetcherAndLinkBypass() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        // 1. Open Universal Web Fetcher and switch to Auto-Step Wall Automation mode
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_web_fetcher_button"))
+        composeTestRule.onNodeWithTag("studio_open_web_fetcher_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("webfetch_mode_auto_step").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("web_fetcher_screen_list")
+            .performScrollToNode(hasTestTag("webfetch_auto_step_start_button"))
+        composeTestRule.onNodeWithTag("webfetch_auto_step_start_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("webfetch_auto_step_toggle_adblock").assertIsDisplayed()
+
+        // Navigate back to Pro Lab hub
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 2. Open Link Unshortener & Bypass and switch to Auto-Step Crawler mode
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_link_bypass_button"))
+        composeTestRule.onNodeWithTag("studio_open_link_bypass_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("link_bypass_mode_auto_step_crawler").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_lazy_column")
+            .performScrollToNode(hasTestTag("bypass_auto_step_start_button"))
+        composeTestRule.onNodeWithTag("bypass_auto_step_start_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("bypass_auto_step_toggle_autoscroll").assertIsDisplayed()
+    }
 }

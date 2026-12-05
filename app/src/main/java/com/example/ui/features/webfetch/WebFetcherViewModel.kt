@@ -245,6 +245,10 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                             )
                         }
                     }
+
+                    WebFetchMode.AUTO_STEP -> {
+                        _uiState.update { it.copy(isFetching = false, renderStatus = null) }
+                    }
                 }
             } catch (t: Throwable) {
                 _uiState.update {
@@ -389,6 +393,18 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(errorMessage = "Save failed: ${t.message}") }
             }
         }
+    }
+
+    fun inspectUnlockedUrl(unlockedUrl: String) {
+        _uiState.update {
+            it.copy(
+                urlInput = unlockedUrl,
+                mode = WebFetchMode.URL_CONTENT,
+                errorMessage = null,
+                statusBanner = "Loaded unlocked URL — scanning downloadable assets...",
+            )
+        }
+        executeFetch()
     }
 
     fun showStatus(msg: String) {

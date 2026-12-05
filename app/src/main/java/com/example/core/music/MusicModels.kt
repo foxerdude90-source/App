@@ -18,9 +18,11 @@ enum class AudioDspFilterMode(
 enum class MusicMatchSource(val badgeLabel: String) {
     CHROMAPRINT_OFFLINE("Chromaprint Offline"),
     ACOUSTIC_FINGERPRINT("Acoustic Match"),
+    DEEP_RESEARCH_VERIFIED("Deep Research Verified"),
     OFFLINE_VAULT("Offline Vault"),
     VIDEO_METADATA("Video Audio Credits"),
     LYRIC_RECOGNITION("Vocal Lyric Match"),
+    MUSICBRAINZ_CATALOG("MusicBrainz Match"),
     CATALOG_MATCH("Catalog Match"),
 }
 
@@ -137,10 +139,58 @@ data class VaultMatchResult(
     val matchedOffsetSec: Float,
 )
 
+data class BeatAnalysisProfile(
+    val bpm: Float,
+    val halfTimeBpm: Float,
+    val doubleTimeBpm: Float,
+    val beatTimestampsSec: List<Float>,
+    val beatCount: Int,
+    val beatRegularityPercent: Int,
+    val subBassEnergy: Float,
+    val midSnareEnergy: Float,
+    val highHatEnergy: Float,
+    val chromaProfile: FloatArray,
+    val rhythmLabel: String,
+    val sampleDurationSec: Float = 0f,
+)
+
+enum class DeepResearchStepStatus {
+    RUNNING,
+    MATCHED,
+    CHECKED,
+    SKIPPED,
+    FAILED,
+}
+
+data class DeepResearchStep(
+    val id: String,
+    val stageTitle: String,
+    val sourceLabel: String,
+    val detail: String,
+    val status: DeepResearchStepStatus,
+    val elapsedMs: Long = 0L,
+)
+
+data class DeepResearchReport(
+    val steps: List<DeepResearchStep>,
+    val sampleDurationSec: Float,
+    val windowsScannedCount: Int,
+    val sourcesSearchedCount: Int,
+    val beatMatchScorePercent: Int? = null,
+    val candidateBpm: Float? = null,
+    val lyricMatchScorePercent: Int? = null,
+    val acousticVerifyScorePercent: Int? = null,
+    val chromaSimilarityPercent: Int? = null,
+    val capturedLyricsLines: List<String> = emptyList(),
+    val summary: String = "",
+)
+
 data class SongDetectionResult(
     val primarySong: IdentifiedSong?,
     val alternates: List<IdentifiedSong> = emptyList(),
     val telemetry: MusicalTelemetry? = null,
+    val beatProfile: BeatAnalysisProfile? = null,
+    val researchReport: DeepResearchReport? = null,
     val spectrogram: SpectrogramFrameVisual? = null,
     val constellationHashes: List<ConstellationHash> = emptyList(),
     val chromaprintSignature: String? = null,

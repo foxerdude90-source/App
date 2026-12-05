@@ -39,6 +39,13 @@ enum class StudioToolId(
     val subtitle: String,
     val tag: String,
 ) {
+    LOCAL_ASSISTANT("Local Personal Assistant", "Private offline file search, TF-IDF summaries, notes, math & user-approved actions", "studio_tool_local_assistant"),
+    GALLERY_MEMORY("Screenshot & Gallery Memory", "On-device ML Kit OCR searchable database for receipts, addresses, products, chats & dates", "studio_tool_gallery_memory"),
+    NOTIFICATION_INBOX("Notification Inbox & History", "Search old alerts, group by person or app, custom rules, bookmarks & ignored reminders", "studio_tool_notification_inbox"),
+    STORAGE_FORENSICS("Forensic Storage Investigator", "Find large/hidden files, SHA-256 duplicates, old unused files, trends & safe cleanup", "studio_tool_storage_forensics"),
+    PDF_STUDIO("Offline Document & PDF Studio", "Merge, split, compress, reorder, rotate, extract images, annotate, sign & scan to PDF", "studio_tool_pdf_studio"),
+    PERSONAL_VAULT("Encrypted Personal Vault", "AES-256-GCM offline vault for notes, private files, IDs, warranties, receipts & passwords", "studio_tool_personal_vault"),
+    FILE_WORKSPACE("Intelligent File Workspace", "Unified Downloads, APKs, PDFs, Media & Archives with bulk rename, duplicates & metadata", "studio_tool_file_workspace"),
     LINK_BYPASS("Link Unshortener & Bypass", "Headless Chromium JS bypass, ad-tracker blocker, XHR/Fetch sniffer, Base64 & redirect tracer", "studio_tool_link_bypass"),
     SEO_TRENDS("SEO & Trends Finder", "Live Google Trends, multi-engine keywords, opportunity scores & URL audit", "studio_tool_seo_trends"),
     COMIC_SCRAPER("Comic / Manhwa Bot", "Reverse-sorted chapter crawler, smart pauses, resume log & zero-gap reader", "studio_tool_comic_scraper"),

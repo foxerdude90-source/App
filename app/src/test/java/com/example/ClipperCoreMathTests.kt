@@ -1811,4 +1811,83 @@ class ClipperCoreMathTests {
         assertTrue("Expected highest-res srcset image to be extracted", assets.any { it.url.endsWith("thumb_1080.jpg") })
         assertTrue("Expected JSON-escaped \\u002F .glb/.gz 3D assets to be extracted", assets.any { it.url.endsWith("boruto.glb") && it.category == com.example.core.webfetch.WebAssetCategory.MODEL_3D })
     }
+
+    @Test
+    fun deepMusicDetector_beatGridMultiWindowAndDeepResearchMathWorkAccurately() {
+        val sr = 16000
+        // 1. Synthesize a 10-second 120 BPM beat track (kick + snare + melodic harmony)
+        val durSec = 10
+        val pcm = FloatArray(sr * durSec)
+        for (beatIdx in 0 until durSec * 2) {
+            val startSample = (beatIdx * 0.5 * sr).toInt()
+            val burstLen = (0.10 * sr).toInt()
+            for (i in 0 until burstLen) {
+                val idx = startSample + i
+                if (idx >= pcm.size) break
+                val env = kotlin.math.exp(-i.toDouble() / (0.028 * sr))
+                val freq = if (beatIdx % 2 == 0) 95.0 - 45.0 * (i.toDouble() / burstLen) else 220.0
+                pcm[idx] += (0.85 * env * kotlin.math.sin(2.0 * kotlin.math.PI * freq * i / sr)).toFloat()
+            }
+        }
+        // Add subtle A-minor harmony bed
+        for (i in pcm.indices) {
+            val t = i.toDouble() / sr
+            pcm[i] = (pcm[i] + 0.14 * kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * t) +
+                0.10 * kotlin.math.sin(2.0 * kotlin.math.PI * 659.25 * t)).toFloat().coerceIn(-1f, 1f)
+        }
+
+        val beatProfile = com.example.core.music.AudioAcousticDspEngine.analyzeBeatGridAndRhythm(pcm, sr)
+        assertTrue("Expected >= 10 detected beats in 10s 120BPM track, got ${beatProfile.beatCount}", beatProfile.beatCount >= 10)
+        assertEquals(120f, beatProfile.bpm, 6.5f)
+        assertEquals(60f, beatProfile.halfTimeBpm, 3.5f)
+        assertEquals(240f, beatProfile.doubleTimeBpm, 13.0f)
+        assertTrue("Expected steady beat regularity >= 60%, got ${beatProfile.beatRegularityPercent}", beatProfile.beatRegularityPercent >= 60)
+        assertEquals(12, beatProfile.chromaProfile.size)
+        assertEquals(1.0f, com.example.core.music.AudioAcousticDspEngine.computeChromaSimilarity(beatProfile.chromaProfile, beatProfile.chromaProfile), 0.001f)
+
+        // 2. BPM alignment handles exact, half-time (0.5x), and double-time (2.0x)
+        assertEquals(100, com.example.core.music.AudioAcousticDspEngine.computeBpmAlignmentScore(120f, 120f))
+        assertEquals(100, com.example.core.music.AudioAcousticDspEngine.computeBpmAlignmentScore(60f, 120f))
+        assertEquals(100, com.example.core.music.AudioAcousticDspEngine.computeBpmAlignmentScore(240f, 120f))
+        assertTrue(com.example.core.music.AudioAcousticDspEngine.computeBpmAlignmentScore(120f, 88f) < 35)
+
+        // 3. Multi-window selection scans across an entire 35-second recording (not truncated at 4s or 12s)
+        val longTrack = FloatArray(sr * 35) { i ->
+            val t = i.toDouble() / sr
+            (0.45 * kotlin.math.sin(2.0 * kotlin.math.PI * (300.0 + (i / sr) * 15.0) * t)).toFloat()
+        }
+        val windows = com.example.core.music.AudioAcousticDspEngine.selectTopDistinctWindows(
+            samples = longTrack,
+            sampleRateHz = sr,
+            windowDurationSec = 9.0f,
+            maxWindows = 4,
+        )
+        assertTrue("Expected >= 3 distinct windows across 35s audio, got ${windows.size}", windows.size >= 3)
+        assertTrue("Expected windows to span past 15s into the recording", windows.any { it.startSec >= 12.0f })
+
+        // 4. SongRec Shazam signature binary packet has valid magic, size, and CRC32
+        val sig = com.example.core.music.AudioAcousticDspEngine.encodeShazamSignature(pcm, sr)
+        assertTrue(sig != null && sig.first.startsWith("data:audio/vnd.shazam.sig;base64,"))
+        val raw = java.util.Base64.getDecoder().decode(sig!!.first.removePrefix("data:audio/vnd.shazam.sig;base64,"))
+        val bb = java.nio.ByteBuffer.wrap(raw).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0xCAFE2580.toInt(), bb.getInt(0))
+        assertEquals(0x94119C00.toInt(), bb.getInt(12))
+        val crcCheck = java.util.zip.CRC32().apply { update(raw, 8, raw.size - 8) }.value.toInt()
+        assertEquals(crcCheck, bb.getInt(4))
+
+        // 5. Detailed multi-line lyric query extraction & lyric text match scoring
+        val detailedLyrics = """
+            I've been tryna call
+            I've been on my own for long enough
+            Maybe you can show me how to love, maybe
+            I'm going through withdrawals
+        """.trimIndent()
+        val queries = com.example.core.music.DeepSongResearchEngine.extractHighSignalLyricQueries(detailedLyrics)
+        assertTrue("Expected >= 3 distinct lyric search phrases, got ${queries.size}", queries.size >= 3)
+        val fullSongText = "Yeah I've been tryna call I've been on my own for long enough maybe you can show me how to love maybe I'm going through withdrawals you don't even have to do too much"
+        val overlap = com.example.core.music.DeepSongResearchEngine.computeLyricTextMatchPercent(detailedLyrics, fullSongText)
+        assertTrue("Expected >= 80% lyric match overlap, got $overlap%", overlap >= 80)
+        val mismatchOverlap = com.example.core.music.DeepSongResearchEngine.computeLyricTextMatchPercent(detailedLyrics, "Twinkle twinkle little star how I wonder what you are")
+        assertTrue("Expected low mismatch lyric overlap (<20%), got $mismatchOverlap%", mismatchOverlap < 20)
+    }
 }

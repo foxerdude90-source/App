@@ -10,8 +10,12 @@ import com.example.core.media.YoutubeDlMediaEngine
 import com.example.core.music.AudioAcousticDspEngine
 import com.example.core.music.AudioDspFilterMode
 import com.example.core.music.AudioPcmDecoder
+import com.example.core.music.BeatAnalysisProfile
 import com.example.core.music.ChromaprintEngine
 import com.example.core.music.ConstellationHash
+import com.example.core.music.DeepResearchReport
+import com.example.core.music.DeepResearchStep
+import com.example.core.music.DeepSongResearchEngine
 import com.example.core.music.DetectedAudioFileInfo
 import com.example.core.music.IdentifiedSong
 import com.example.core.music.MusicHistoryVaultStore
@@ -31,11 +35,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class MusicInputMode(val label: String) {
     LIVE_MIC("Live Mic"),
     SOCIAL_URL("Social URL"),
-    LOCAL_FILE("File / 2–4s Clip"),
+    LOCAL_FILE("Audio / Video"),
 }
 
 data class MusicDetectorUiState(
@@ -43,18 +48,23 @@ data class MusicDetectorUiState(
     val urlInput: String = "",
     val lyricInput: String = "",
     val selectedDspMode: AudioDspFilterMode = AudioDspFilterMode.FULL_MIX,
-    val listenDurationSec: Float = 6.0f,
-    // Loaded PCM clip window controls (for 2-4s snippet targeting)
+    // Unlimited continuous capture by default (0f = record as long as available until user taps Stop, up to 120s)
+    val isContinuousCapture: Boolean = true,
+    val listenDurationSec: Float = 120.0f,
+    // Loaded PCM clip window controls (supports full-length sample or custom slice)
     val hasLoadedAudio: Boolean = false,
     val loadedSourceTitle: String = "",
     val loadedDurationSec: Float = 0f,
     val windowStartSec: Float = 0f,
-    val windowDurationSec: Float = 3.5f,
+    val windowDurationSec: Float = 9.0f,
     val detectedAudioFile: DetectedAudioFileInfo? = null,
-    // Live capture & scanning telemetry
+    // Live capture & beat-tracking telemetry
     val isListeningMic: Boolean = false,
     val micElapsedSec: Float = 0f,
     val liveRmsLevel: Float = 0f,
+    val liveBeatPulse: Float = 0f,
+    val liveDetectedBpm: Float = 0f,
+    val liveBeatCount: Int = 0,
     val liveSpectrumBars: FloatArray = FloatArray(32),
     val isAnalyzing: Boolean = false,
     val statusLine: String = "",
@@ -62,10 +72,13 @@ data class MusicDetectorUiState(
     // DSP preview playback & 30s track preview playback
     val isPlayingDspPreview: Boolean = false,
     val playingPreviewSongId: String? = null,
-    // Results
+    // Results + Beat Profile + Deep Research Trace
     val identifiedSong: IdentifiedSong? = null,
     val alternateMatches: List<IdentifiedSong> = emptyList(),
     val telemetry: MusicalTelemetry? = null,
+    val beatProfile: BeatAnalysisProfile? = null,
+    val researchSteps: List<DeepResearchStep> = emptyList(),
+    val researchReport: DeepResearchReport? = null,
     val spectrogram: SpectrogramFrameVisual? = null,
     val lastHashes: List<ConstellationHash> = emptyList(),
     val lastChromaprintSignature: String? = null,
@@ -88,13 +101,14 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     )
     val uiState: StateFlow<MusicDetectorUiState> = _uiState.asStateFlow()
 
-    // In-memory PCM buffer for instant DSP filter switching, 2–4s window slicing, AudioTrack preview & vault indexing
+    // In-memory full-length PCM buffer (up to 120s) for multi-window Deep Research, beat tracking & playback
     private var loadedLeft: FloatArray = FloatArray(0)
     private var loadedRight: FloatArray? = null
     private var loadedSampleRateHz: Int = 16000
     private var loadedMetadataCandidates: List<MusicRecognitionApiClient.ParsedMusicCandidate> = emptyList()
     private var loadedSourceUrl: String? = null
 
+    private val stopMicSignal = AtomicBoolean(false)
     private var activeScanJob: Job? = null
     private var activeProcessId: String? = null
     private var dspPreviewJob: Job? = null
@@ -113,6 +127,23 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { it.copy(lyricInput = phrase, errorMessage = null) }
     }
 
+    /**
+     * Appends a newly spoken/sung lyric line onto the detailed lyric capture transcript
+     * so users can capture full choruses or verses instead of overwriting a single phrase.
+     */
+    fun appendCapturedLyrics(spokenLine: String) {
+        val clean = spokenLine.trim()
+        if (clean.isBlank()) return
+        _uiState.update { st ->
+            val updated = if (st.lyricInput.isBlank()) clean else "${st.lyricInput.trim()}\n$clean"
+            st.copy(lyricInput = updated, errorMessage = null)
+        }
+    }
+
+    fun clearCapturedLyrics() {
+        _uiState.update { it.copy(lyricInput = "", errorMessage = null) }
+    }
+
     fun selectDspMode(mode: AudioDspFilterMode) {
         _uiState.update { it.copy(selectedDspMode = mode) }
         if (loadedLeft.isNotEmpty() && !_uiState.value.isAnalyzing) {
@@ -120,8 +151,27 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    /**
+     * Sets live mic capture limit:
+     *  - `continuous = true`: captures as long as available (up to 120s) until user taps Stop & Research.
+     *  - `continuous = false`: auto-stops after `sec` seconds (e.g. 12s, 30s, 60s) and immediately runs Deep Research.
+     */
+    fun setCaptureMode(continuous: Boolean, durationSec: Float = 120f) {
+        _uiState.update {
+            it.copy(
+                isContinuousCapture = continuous,
+                listenDurationSec = if (continuous) 120f else durationSec.coerceIn(5f, 120f),
+            )
+        }
+    }
+
     fun setListenDurationSec(sec: Float) {
-        _uiState.update { it.copy(listenDurationSec = sec.coerceIn(3f, 12f)) }
+        _uiState.update {
+            it.copy(
+                isContinuousCapture = false,
+                listenDurationSec = sec.coerceIn(5f, 120f),
+            )
+        }
     }
 
     fun setWindowStartSec(startSec: Float) {
@@ -131,7 +181,8 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun setWindowDurationSec(durationSec: Float) {
-        val clamped = durationSec.coerceIn(2.0f, 6.0f)
+        val maxDur = _uiState.value.loadedDurationSec.coerceAtLeast(12f)
+        val clamped = durationSec.coerceIn(3.0f, maxDur)
         _uiState.update { it.copy(windowDurationSec = clamped) }
     }
 
@@ -151,7 +202,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Automatically finds the highest-tonality 2–4s musical window inside the loaded audio buffer.
+     * Automatically locks onto the highest-musicality 8–10s hook inside the loaded full audio buffer.
      */
     fun autoSelectBestMusicalWindow() {
         if (loadedLeft.isEmpty()) return
@@ -161,13 +212,13 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
             } else {
                 loadedLeft
             }
-            val winSec = _uiState.value.windowDurationSec.coerceIn(2.0f, 4.5f)
+            val winSec = minOf(9.0f, _uiState.value.loadedDurationSec.coerceAtLeast(3.0f))
             val best = AudioAcousticDspEngine.selectBestMusicWindow(mono, loadedSampleRateHz, winSec)
             _uiState.update {
                 it.copy(
                     windowStartSec = best.startSec,
-                    windowDurationSec = best.durationSec.coerceIn(2.0f, 6.0f),
-                    diagnosticMessage = "Auto-locked onto highest-musicality window at ${String.format(Locale.US, "%.1f", best.startSec)}s (${String.format(Locale.US, "%.1f", best.durationSec)}s).",
+                    windowDurationSec = best.durationSec.coerceIn(3.0f, 12.0f),
+                    diagnosticMessage = "Auto-locked onto strongest musical hook at ${String.format(Locale.US, "%.1f", best.startSec)}s (${String.format(Locale.US, "%.1f", best.durationSec)}s).",
                 )
             }
             refreshSpectrogramForCurrentWindow()
@@ -175,40 +226,70 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Mode 1: Real Live Microphone Listening via Android `AudioRecord` + live 32-band FFT visualizer.
+     * Mode 1: Continuous / Unlimited Live Microphone Listening via Android `AudioRecord`.
+     * Captures as long as available (up to 120s) with live beat pulse, live BPM & 32-band FFT spectrum,
+     * then launches the full 6-stage Deep Internal Research Engine on the entire captured sample!
      */
     fun startLiveMicDetection() {
         stopPreviewPlayers()
         activeScanJob?.cancel()
+        stopMicSignal.set(false)
+
         activeScanJob = viewModelScope.launch {
-            val targetDuration = _uiState.value.listenDurationSec
+            val continuous = _uiState.value.isContinuousCapture
+            val maxSec = if (continuous) 120f else _uiState.value.listenDurationSec.coerceIn(5f, 120f)
             _uiState.update {
                 it.copy(
                     isListeningMic = true,
                     isAnalyzing = false,
                     micElapsedSec = 0f,
                     liveRmsLevel = 0f,
+                    liveBeatPulse = 0f,
+                    liveDetectedBpm = 0f,
+                    liveBeatCount = 0,
                     errorMessage = null,
                     diagnosticMessage = null,
                     identifiedSong = null,
                     alternateMatches = emptyList(),
-                    statusLine = "Listening via microphone (${targetDuration.toInt()}s)...",
+                    researchSteps = emptyList(),
+                    researchReport = null,
+                    statusLine = if (continuous) {
+                        "Listening continuously (tap Stop & Research whenever ready)..."
+                    } else {
+                        "Listening via microphone (up to ${maxSec.toInt()}s)..."
+                    },
                 )
             }
             try {
-                val pcm = AudioPcmDecoder.recordMicrophoneSample(
-                    durationSec = targetDuration,
+                val pcm = AudioPcmDecoder.recordMicrophoneUntilStopped(
+                    maxDurationSec = maxSec,
                     sampleRateHz = 16000,
-                    onLiveMeter = { elapsed, rms, bars ->
+                    shouldStop = { stopMicSignal.get() },
+                    onLiveMeter = { elapsed, rms, bars, beatPulse, liveBpm, beatCount ->
                         _uiState.update {
                             it.copy(
                                 micElapsedSec = elapsed,
                                 liveRmsLevel = rms,
                                 liveSpectrumBars = bars,
+                                liveBeatPulse = beatPulse,
+                                liveDetectedBpm = liveBpm,
+                                liveBeatCount = beatCount,
                             )
                         }
                     },
                 )
+                if (pcm.size < 16000 * 2) {
+                    _uiState.update {
+                        it.copy(
+                            isListeningMic = false,
+                            isAnalyzing = false,
+                            statusLine = "",
+                            errorMessage = "Captured clip was under 2 seconds. Let the song play a few seconds before stopping.",
+                        )
+                    }
+                    return@launch
+                }
+
                 loadedLeft = pcm
                 loadedRight = null
                 loadedSampleRateHz = 16000
@@ -220,25 +301,25 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     it.copy(
                         isListeningMic = false,
                         isAnalyzing = true,
-                        hasLoadedAudio = pcm.isNotEmpty(),
-                        loadedSourceTitle = "Live Microphone Capture",
+                        hasLoadedAudio = true,
+                        loadedSourceTitle = "Live Mic (${String.format(Locale.US, "%.1f", durSec)}s)",
                         loadedDurationSec = durSec,
                         windowStartSec = 0f,
-                        windowDurationSec = minOf(4.0f, durSec.coerceAtLeast(2.0f)),
+                        windowDurationSec = minOf(9.0f, durSec.coerceAtLeast(3.0f)),
                         detectedAudioFile = DetectedAudioFileInfo(
                             hasAudioTrack = true,
                             codec = "PCM16",
                             containerExt = "wav",
                             sampleRateHz = 16000,
                             channels = 1,
-                            note = "Live Microphone Capture",
+                            note = "Live Full-Length Mic Capture (${String.format(Locale.US, "%.1f", durSec)}s)",
                         ),
-                        statusLine = "Running noise reduction & acoustic fingerprint scan...",
+                        statusLine = "Starting Deep Internal Research on ${String.format(Locale.US, "%.1f", durSec)}s sample...",
                     )
                 }
-                runRecognitionOnCurrentBuffer(useFullBuffer = true, sourceLabel = "Live Microphone")
+                runDeepResearchOnCurrentBuffer(useFullBuffer = true, sourceLabel = "Live Microphone")
             } catch (ce: CancellationException) {
-                _uiState.update { it.copy(isListeningMic = false, isAnalyzing = false, statusLine = "Listening stopped") }
+                _uiState.update { it.copy(isListeningMic = false, isAnalyzing = false, statusLine = "") }
                 throw ce
             } catch (t: Throwable) {
                 _uiState.update {
@@ -253,8 +334,19 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Mode 2: Inspect a Social Media URL -> Detect actual audio file (or report "No audio file detected")
-     * -> Extract real audio clip -> Run Noise-Resilient DSP & Multi-Stage Song Detection!
+     * Gracefully finishes continuous live mic recording RIGHT NOW keeping all captured audio
+     * and immediately kicks off the Deep Internal Research Engine!
+     */
+    fun stopMicAndStartResearch() {
+        if (_uiState.value.isListeningMic) {
+            stopMicSignal.set(true)
+            _uiState.update { it.copy(statusLine = "Finishing capture & starting Deep Internal Research...") }
+        }
+    }
+
+    /**
+     * Mode 2: Inspect a Social Media URL -> Extract full available audio sample (up to 90s)
+     * -> Analyze beats, rhythm & multi-window fingerprints -> Deep Internal Research!
      */
     fun scanSocialUrl() {
         val rawUrl = _uiState.value.urlInput.trim()
@@ -277,6 +369,8 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     identifiedSong = null,
                     alternateMatches = emptyList(),
                     detectedAudioFile = null,
+                    researchSteps = emptyList(),
+                    researchReport = null,
                     statusLine = "Inspecting social media streams & embedded audio tracks...",
                 )
             }
@@ -313,24 +407,23 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     return@launch
                 }
 
-                _uiState.update { it.copy(statusLine = "Extracting real audio clip for acoustic DSP scan...") }
+                _uiState.update { it.copy(statusLine = "Extracting full available audio sample (up to 90s)...") }
                 tempAudioFile = YoutubeDlMediaEngine.extractAudioSampleFile(
                     context = getApplication(),
                     originalUrl = meta.sourceUrl,
                     processId = procId,
-                    maxDurationSec = 18,
+                    maxDurationSec = 90,
                 )
 
-                _uiState.update { it.copy(statusLine = "Decoding audio stream to PCM...") }
+                _uiState.update { it.copy(statusLine = "Decoding full audio stream to PCM...") }
                 val decoded = AudioPcmDecoder.decodeToPcm(
                     context = getApplication(),
                     file = tempAudioFile,
                     startMs = 0L,
-                    maxDurationMs = 18_000L,
+                    maxDurationMs = 90_000L,
                 )
 
                 if (decoded == null || !decoded.audioInfo.hasAudioTrack || decoded.left.isEmpty()) {
-                    // Fall back cleanly to metadata verification if codec couldn't decode
                     val metaMatches = MusicRecognitionApiClient.quickIdentifyFromSocialMetadata(
                         videoTitle = meta.title,
                         uploader = meta.uploader,
@@ -371,7 +464,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                         hasLoadedAudio = true,
                         loadedDurationSec = durSec,
                         windowStartSec = 0f,
-                        windowDurationSec = minOf(3.6f, durSec.coerceAtLeast(2.0f)),
+                        windowDurationSec = minOf(9.0f, durSec.coerceAtLeast(3.0f)),
                         detectedAudioFile = primaryAudio.copy(
                             sampleRateHz = if (primaryAudio.sampleRateHz > 0) primaryAudio.sampleRateHz else decoded.sampleRateHz,
                             channels = if (primaryAudio.channels > 0) primaryAudio.channels else decoded.audioInfo.channels,
@@ -379,7 +472,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     )
                 }
 
-                runRecognitionOnCurrentBuffer(
+                runDeepResearchOnCurrentBuffer(
                     useFullBuffer = true,
                     sourceLabel = meta.extractorName ?: "Social URL",
                 )
@@ -402,7 +495,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Mode 3: Load any Local Video or Audio File -> Detect audio track -> Decode PCM -> Scan!
+     * Mode 3: Load any Local Video or Audio File -> Decode up to 120s full available PCM -> Deep Research!
      */
     fun loadLocalFileAndScan(uri: Uri, displayName: String) {
         stopPreviewPlayers()
@@ -416,7 +509,9 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     diagnosticMessage = null,
                     identifiedSong = null,
                     alternateMatches = emptyList(),
-                    statusLine = "Inspecting local media audio tracks...",
+                    researchSteps = emptyList(),
+                    researchReport = null,
+                    statusLine = "Inspecting & decoding full local audio (up to 120s)...",
                 )
             }
             try {
@@ -424,7 +519,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     context = getApplication(),
                     uri = uri,
                     startMs = 0L,
-                    maxDurationMs = 24_000L,
+                    maxDurationMs = 120_000L,
                 )
                 if (decoded == null || !decoded.audioInfo.hasAudioTrack || decoded.left.isEmpty()) {
                     _uiState.update {
@@ -442,7 +537,17 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                 loadedLeft = decoded.left
                 loadedRight = decoded.right
                 loadedSampleRateHz = decoded.sampleRateHz
-                loadedMetadataCandidates = emptyList()
+                // Also extract clean title hints from filename (ignoring generic IMG_/VID_/REC_ names)
+                val cleanName = displayName.substringBeforeLast('.')
+                loadedMetadataCandidates = if (!cleanName.matches(Regex("""(?i)^(vid|img|aud|rec|screen|clip|recording|whatsapp|audio|video)[_\-\s\d]+$"""))) {
+                    MusicRecognitionApiClient.extractMusicCandidatesFromMetadata(
+                        videoTitle = cleanName,
+                        uploader = null,
+                        embeddedTrack = null,
+                        embeddedArtist = null,
+                        description = null,
+                    )
+                } else emptyList()
                 loadedSourceUrl = null
                 val durSec = decoded.left.size.toFloat() / decoded.sampleRateHz.toFloat()
 
@@ -452,11 +557,11 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                         loadedSourceTitle = displayName,
                         loadedDurationSec = durSec,
                         windowStartSec = 0f,
-                        windowDurationSec = minOf(3.5f, durSec.coerceAtLeast(2.0f)),
+                        windowDurationSec = minOf(9.0f, durSec.coerceAtLeast(3.0f)),
                         detectedAudioFile = decoded.audioInfo,
                     )
                 }
-                runRecognitionOnCurrentBuffer(useFullBuffer = true, sourceLabel = displayName)
+                runDeepResearchOnCurrentBuffer(useFullBuffer = true, sourceLabel = displayName)
             } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isAnalyzing = false, statusLine = "Cancelled") }
                 throw ce
@@ -473,10 +578,9 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     /**
-     * Re-scans the exact selected 2–4s window with the user's chosen DSP filter
-     * (`Noise Gate`, `Vocals Only`, `Instrumental`, `Full Mix`).
+     * Re-scans either the selected clip window or the entire full captured sample with Deep Internal Research.
      */
-    fun rescanSelectedWindow() {
+    fun rescanSelectedWindow(fullSample: Boolean = false) {
         if (loadedLeft.isEmpty()) return
         stopPreviewPlayers()
         activeScanJob?.cancel()
@@ -486,25 +590,32 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     isAnalyzing = true,
                     errorMessage = null,
                     diagnosticMessage = null,
-                    statusLine = "Scanning selected ${String.format(Locale.US, "%.1f", it.windowDurationSec)}s clip with ${it.selectedDspMode.label}...",
+                    researchSteps = emptyList(),
+                    researchReport = null,
+                    statusLine = if (fullSample) {
+                        "Starting Deep Internal Research across full ${String.format(Locale.US, "%.1f", it.loadedDurationSec)}s sample..."
+                    } else {
+                        "Scanning selected ${String.format(Locale.US, "%.1f", it.windowDurationSec)}s clip with ${it.selectedDspMode.label}..."
+                    },
                 )
             }
-            runRecognitionOnCurrentBuffer(
-                useFullBuffer = false,
-                sourceLabel = _uiState.value.loadedSourceTitle.ifBlank { "Clip Window" },
+            runDeepResearchOnCurrentBuffer(
+                useFullBuffer = fullSample,
+                sourceLabel = _uiState.value.loadedSourceTitle.ifBlank { "Captured Audio" },
             )
         }
     }
 
     /**
-     * Searches LRCLIB + Deezer/iTunes using a heard/transcribed vocal lyric line (even from noisy vocals).
+     * Runs Deep Internal Research combining all captured detailed lyrics + any loaded audio & beat profile!
      */
     fun searchByVocalLyrics(overridePhrase: String? = null) {
         val phrase = (overridePhrase ?: _uiState.value.lyricInput).trim()
-        if (phrase.length < 4) {
+        if (phrase.length < 4 && loadedLeft.isEmpty()) {
             _uiState.update { it.copy(errorMessage = "Type or dictate at least a short lyric phrase (4+ characters).") }
             return
         }
+        stopPreviewPlayers()
         activeScanJob?.cancel()
         activeScanJob = viewModelScope.launch {
             _uiState.update {
@@ -513,35 +624,24 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     isAnalyzing = true,
                     errorMessage = null,
                     diagnosticMessage = null,
-                    statusLine = "Searching LRCLIB 3M+ song vocal lyrics index...",
+                    researchSteps = emptyList(),
+                    researchReport = null,
+                    statusLine = if (loadedLeft.isNotEmpty()) {
+                        "Running Deep Research combining your audio, beats & captured lyrics..."
+                    } else {
+                        "Running Deep Lyric Research across LRCLIB, Deezer, iTunes & MusicBrainz..."
+                    },
                 )
             }
             try {
-                val hits = MusicRecognitionApiClient.searchSongByLyrics(
-                    lyricPhrase = phrase,
-                    telemetry = _uiState.value.telemetry,
-                    sourceLabel = "Vocal Lyrics",
-                    sourceUrl = loadedSourceUrl,
+                runDeepResearchOnCurrentBuffer(
+                    useFullBuffer = true,
+                    sourceLabel = if (loadedLeft.isNotEmpty()) {
+                        _uiState.value.loadedSourceTitle.ifBlank { "Audio + Lyrics" }
+                    } else {
+                        "Detailed Lyrics"
+                    },
                 )
-                val primary = hits.firstOrNull()?.let { MusicRecognitionApiClient.enrichSongWithFreeApis(it) }
-                val updatedHistory = if (primary != null) {
-                    MusicHistoryVaultStore.saveSongToHistory(getApplication(), primary)
-                } else _uiState.value.history
-
-                _uiState.update {
-                    it.copy(
-                        isAnalyzing = false,
-                        statusLine = "",
-                        identifiedSong = primary,
-                        alternateMatches = hits.drop(1),
-                        history = updatedHistory,
-                        diagnosticMessage = if (primary != null) {
-                            "Matched song from vocal lyrics phrase."
-                        } else {
-                            "No lyrics matched \"$phrase\". Try a clearer 4–8 word phrase from the hook or chorus."
-                        },
-                    )
-                }
             } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isAnalyzing = false, statusLine = "") }
                 throw ce
@@ -550,17 +650,13 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                     it.copy(
                         isAnalyzing = false,
                         statusLine = "",
-                        errorMessage = t.message ?: "Lyric search failed.",
+                        errorMessage = t.message ?: "Deep lyric research failed.",
                     )
                 }
             }
         }
     }
 
-    /**
-     * Plays back the currently conditioned/isolated audio clip via Android `AudioTrack` so
-     * the user can audibly verify noise reduction, vocal isolation, or instrumental isolation!
-     */
     fun toggleDspAudioPreview() {
         if (_uiState.value.isPlayingDspPreview) {
             dspPreviewJob?.cancel()
@@ -603,9 +699,6 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    /**
-     * Plays or pauses a 30-second MP3/AAC preview stream from Deezer/iTunes for any identified song.
-     */
     fun toggleSongPreviewPlayback(song: IdentifiedSong) {
         val url = song.previewAudioUrl ?: return
         if (_uiState.value.playingPreviewSongId == song.id) {
@@ -664,10 +757,6 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    /**
-     * Indexes the current loaded audio's 2D Shazam-style constellation hashes into the
-     * Offline Fingerprint Vault so Clipper can recognize it offline from any 2–4s noisy clip!
-     */
     fun saveCurrentAudioToVault(customTitle: String, customArtist: String) {
         val hashes = _uiState.value.lastHashes
         val cpSig = _uiState.value.lastChromaprintSignature
@@ -726,6 +815,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun cancelActiveScan() {
+        stopMicSignal.set(true)
         activeProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         activeProcessId = null
         activeScanJob?.cancel()
@@ -733,13 +823,14 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { it.copy(isListeningMic = false, isAnalyzing = false, statusLine = "") }
     }
 
-    private suspend fun runRecognitionOnCurrentBuffer(
+    private suspend fun runDeepResearchOnCurrentBuffer(
         useFullBuffer: Boolean,
         sourceLabel: String,
     ) {
         val (sliceL, sliceR) = sliceCurrentWindow(useFullBuffer)
         val stateSnap = _uiState.value
-        val result = MusicRecognitionApiClient.recognizeFromPcm(
+        val result = DeepSongResearchEngine.runDeepResearch(
+            context = getApplication(),
             left = sliceL,
             right = sliceR,
             sampleRateHz = loadedSampleRateHz,
@@ -749,8 +840,9 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
             sourceUrl = loadedSourceUrl,
             windowStartSec = if (useFullBuffer) 0f else stateSnap.windowStartSec,
             metadataFallbackCandidates = loadedMetadataCandidates,
-            vocalLyricHint = stateSnap.lyricInput.takeIf { it.isNotBlank() },
+            detailedLyrics = stateSnap.lyricInput,
             onStatus = { status -> _uiState.update { it.copy(statusLine = status) } },
+            onResearchStepsUpdate = { steps -> _uiState.update { it.copy(researchSteps = steps) } },
         )
 
         val updatedHistory = if (result.primarySong != null) {
@@ -765,11 +857,14 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                 statusLine = "",
                 identifiedSong = result.primarySong,
                 alternateMatches = result.alternates,
-                telemetry = result.telemetry,
-                spectrogram = result.spectrogram,
-                lastHashes = result.constellationHashes,
-                lastChromaprintSignature = result.chromaprintSignature,
-                lastChromaprintSubfingerprints = result.chromaprintSubfingerprints,
+                telemetry = result.telemetry ?: it.telemetry,
+                beatProfile = result.beatProfile ?: it.beatProfile,
+                researchReport = result.researchReport,
+                researchSteps = result.researchReport?.steps ?: it.researchSteps,
+                spectrogram = result.spectrogram ?: it.spectrogram,
+                lastHashes = result.constellationHashes.ifEmpty { it.lastHashes },
+                lastChromaprintSignature = result.chromaprintSignature ?: it.lastChromaprintSignature,
+                lastChromaprintSubfingerprints = result.chromaprintSubfingerprints.ifEmpty { it.lastChromaprintSubfingerprints },
                 diagnosticMessage = result.diagnosticMessage,
                 history = updatedHistory,
             )
@@ -788,6 +883,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
             )
             val fp = AudioAcousticDspEngine.extractConstellationFingerprint(conditioned, loadedSampleRateHz)
             val cp = ChromaprintEngine.computeFingerprint(conditioned, loadedSampleRateHz)
+            val bp = AudioAcousticDspEngine.analyzeBeatGridAndRhythm(conditioned, loadedSampleRateHz)
             val tel = AudioAcousticDspEngine.analyzeMusicalTelemetry(
                 samples = conditioned,
                 sampleRateHz = loadedSampleRateHz,
@@ -798,6 +894,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
                 it.copy(
                     spectrogram = fp.spectrogram,
                     telemetry = tel,
+                    beatProfile = bp,
                     lastHashes = fp.hashes,
                     lastChromaprintSignature = cp.encodedSignature.takeIf { s -> s.isNotBlank() },
                     lastChromaprintSubfingerprints = cp.subfingerprints.toList(),
@@ -812,7 +909,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
         val startIdx = (_uiState.value.windowStartSec * loadedSampleRateHz).toInt()
             .coerceIn(0, (loadedLeft.size - 1).coerceAtLeast(0))
         val length = (_uiState.value.windowDurationSec * loadedSampleRateHz).toInt()
-            .coerceAtLeast(loadedSampleRateHz)
+            .coerceAtLeast(loadedSampleRateHz * 2)
         val endIdx = (startIdx + length).coerceAtMost(loadedLeft.size)
         if (endIdx <= startIdx) return loadedLeft to loadedRight
         val lSlice = loadedLeft.copyOfRange(startIdx, endIdx)
@@ -841,6 +938,7 @@ class MusicDetectorViewModel(application: Application) : AndroidViewModel(applic
     }
 
     override fun onCleared() {
+        stopMicSignal.set(true)
         activeProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         activeScanJob?.cancel()
         stopPreviewPlayers()

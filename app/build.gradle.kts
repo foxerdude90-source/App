@@ -149,6 +149,8 @@ dependencies {
   implementation(libs.tts.edge.java)
   implementation(libs.jsoup)
   implementation(libs.startapp.sdk)
+  implementation(libs.mlkit.text.recognition)
+  implementation(libs.androidx.documentfile)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

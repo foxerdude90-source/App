@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Code
@@ -93,6 +94,7 @@ import com.example.core.webfetch.DiscoveredWebAsset
 import com.example.core.webfetch.OfflinePageSnapshot
 import com.example.core.webfetch.WebAssetCategory
 import com.example.core.webfetch.WebFetchMode
+import com.example.ui.components.AutoStepRunnerPanel
 import com.example.ui.components.StudioCard
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
@@ -117,6 +119,7 @@ import java.util.Locale
 @Composable
 fun WebFetcherScreen(
     viewModel: WebFetcherViewModel,
+    onSendToDownloader: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -147,7 +150,7 @@ fun WebFetcherScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 4-Mode Selector (2x2 clean grid: URL Content | Manhwa Scroll / Whole Page | Fetch Code)
+            // 5-Mode Selector (2x2 clean grid + full-width Auto-Step Automation mode)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     WebFetchMode.entries.chunked(2).forEach { rowModes ->
@@ -157,7 +160,11 @@ fun WebFetcherScreen(
                         ) {
                             rowModes.forEach { mode ->
                                 val selected = state.mode == mode
-                                val accent = if (mode == WebFetchMode.MANHWA_SCROLL) ClipperMagenta else ClipperCyan
+                                val accent = when (mode) {
+                                    WebFetchMode.MANHWA_SCROLL -> ClipperMagenta
+                                    WebFetchMode.AUTO_STEP -> ClipperIndigo
+                                    else -> ClipperCyan
+                                }
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
@@ -180,6 +187,7 @@ fun WebFetcherScreen(
                                                 WebFetchMode.MANHWA_SCROLL -> Icons.Outlined.AutoStories
                                                 WebFetchMode.WHOLE_PAGE -> Icons.Outlined.WebAsset
                                                 WebFetchMode.SOURCE_CODE -> Icons.Outlined.Code
+                                                WebFetchMode.AUTO_STEP -> Icons.Outlined.AutoAwesome
                                             },
                                             contentDescription = null,
                                             tint = if (selected) StudioWhite else accent,
@@ -187,7 +195,7 @@ fun WebFetcherScreen(
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text(
-                                            text = mode.label,
+                                            text = if (mode == WebFetchMode.AUTO_STEP) "Auto-Step Wall Automation (Free)" else mode.label,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (selected) StudioWhite else InkObsidian,
                                             maxLines = 1,
@@ -203,7 +211,11 @@ fun WebFetcherScreen(
 
             // URL Input + Render Detector Card
             item {
-                val activeAccent = if (state.mode == WebFetchMode.MANHWA_SCROLL) ClipperMagenta else ClipperCyan
+                val activeAccent = when (state.mode) {
+                    WebFetchMode.MANHWA_SCROLL -> ClipperMagenta
+                    WebFetchMode.AUTO_STEP -> ClipperIndigo
+                    else -> ClipperCyan
+                }
                 StudioCard {
                     Text(
                         text = "Universal Web & Asset Fetcher",
@@ -224,6 +236,7 @@ fun WebFetcherScreen(
                                     WebFetchMode.MANHWA_SCROLL -> "Paste manhwa / webtoon chapter URL"
                                     WebFetchMode.WHOLE_PAGE -> "Paste webpage URL to save completely offline"
                                     WebFetchMode.SOURCE_CODE -> "Paste URL to inspect HTML / CSS / JS"
+                                    WebFetchMode.AUTO_STEP -> "Paste ad-walled, countdown, or multi-step URL"
                                     WebFetchMode.URL_CONTENT -> "Paste any URL (3D model, manhwa, media, archive)"
                                 }
                             )
@@ -260,44 +273,48 @@ fun WebFetcherScreen(
                         }
                     }
 
-                    Button(
-                        onClick = viewModel::executeFetch,
-                        enabled = !state.isFetching && !state.isDownloadingAssets && !state.isExportingSnapshot,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = activeAccent, contentColor = StudioWhite),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("webfetch_execute_button"),
-                    ) {
-                        if (state.isFetching) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioWhite)
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = state.progressStage.ifBlank { "Fetching..." },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = when (state.mode) {
-                                    WebFetchMode.URL_CONTENT -> Icons.Outlined.ViewInAr
-                                    WebFetchMode.MANHWA_SCROLL -> Icons.Outlined.AutoStories
-                                    WebFetchMode.WHOLE_PAGE -> Icons.Outlined.WebAsset
-                                    WebFetchMode.SOURCE_CODE -> Icons.Outlined.Code
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                when (state.mode) {
-                                    WebFetchMode.URL_CONTENT -> "Fetch URL Content & Assets"
-                                    WebFetchMode.MANHWA_SCROLL -> "Fetch & Save Manhwa Scrollable"
-                                    WebFetchMode.WHOLE_PAGE -> "Fetch & Save Whole Page Offline"
-                                    WebFetchMode.SOURCE_CODE -> "Fetch Source Code (HTML/CSS/JS)"
-                                }
-                            )
+                    if (state.mode != WebFetchMode.AUTO_STEP) {
+                        Button(
+                            onClick = viewModel::executeFetch,
+                            enabled = !state.isFetching && !state.isDownloadingAssets && !state.isExportingSnapshot,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = activeAccent, contentColor = StudioWhite),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("webfetch_execute_button"),
+                        ) {
+                            if (state.isFetching) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = StudioWhite)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = state.progressStage.ifBlank { "Fetching..." },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when (state.mode) {
+                                        WebFetchMode.URL_CONTENT -> Icons.Outlined.ViewInAr
+                                        WebFetchMode.MANHWA_SCROLL -> Icons.Outlined.AutoStories
+                                        WebFetchMode.WHOLE_PAGE -> Icons.Outlined.WebAsset
+                                        WebFetchMode.SOURCE_CODE -> Icons.Outlined.Code
+                                        WebFetchMode.AUTO_STEP -> Icons.Outlined.AutoAwesome
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    when (state.mode) {
+                                        WebFetchMode.URL_CONTENT -> "Fetch URL Content & Assets"
+                                        WebFetchMode.MANHWA_SCROLL -> "Fetch & Save Manhwa Scrollable"
+                                        WebFetchMode.WHOLE_PAGE -> "Fetch & Save Whole Page Offline"
+                                        WebFetchMode.SOURCE_CODE -> "Fetch Source Code (HTML/CSS/JS)"
+                                        WebFetchMode.AUTO_STEP -> "Start Auto-Step Automation"
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -611,6 +628,17 @@ fun WebFetcherScreen(
                                 }
                             }
                         }
+                    }
+                }
+
+                WebFetchMode.AUTO_STEP -> {
+                    item {
+                        AutoStepRunnerPanel(
+                            urlInput = state.urlInput,
+                            testTagPrefix = "webfetch_auto_step",
+                            onSendToDownloader = onSendToDownloader,
+                            onInspectUnlockedUrl = viewModel::inspectUnlockedUrl,
+                        )
                     }
                 }
             }

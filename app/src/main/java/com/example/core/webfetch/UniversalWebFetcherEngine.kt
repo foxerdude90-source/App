@@ -36,6 +36,7 @@ enum class WebFetchMode(val label: String, val subtitle: String) {
     MANHWA_SCROLL("Manhwa Scroll", "Wait for full render, filter HD panels only & save as seamless scrollable manhwa / CBZ / PDF"),
     WHOLE_PAGE("Whole Page", "Wait for full page render & download complete offline page + all local assets"),
     SOURCE_CODE("Fetch Code", "Inspect & save HTML, CSS, JavaScript, JSON-LD & inline scripts"),
+    AUTO_STEP("Auto-Step", "Automate multi-step ad walls, countdowns & verify buttons until final download or code unlocks"),
 }
 
 enum class WebAssetCategory(val label: String) {

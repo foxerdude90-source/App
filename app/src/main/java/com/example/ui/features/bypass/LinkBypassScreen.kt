@@ -75,6 +75,7 @@ import com.example.core.bypass.BypassStackMode
 import com.example.core.bypass.ExportScriptStack
 import com.example.core.bypass.LinkBypassResult
 import com.example.core.i18n.tr
+import com.example.ui.components.AutoStepRunnerPanel
 import com.example.ui.components.ChoicePill
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryChip
@@ -193,17 +194,18 @@ fun LinkBypassScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = InkSlate,
                     )
-                    LazyRow(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        items(BypassStackMode.entries) { mode ->
+                        BypassStackMode.entries.forEach { mode ->
                             ChoicePill(
                                 text = mode.label,
                                 selected = state.stackMode == mode,
                                 onClick = { viewModel.selectStackMode(mode) },
-                                accentColor = ClipperEmerald,
-                                accentSoft = ClipperEmeraldSoft,
+                                accentColor = if (mode == BypassStackMode.AUTO_STEP_CRAWLER) ClipperMagenta else ClipperEmerald,
+                                accentSoft = if (mode == BypassStackMode.AUTO_STEP_CRAWLER) ClipperMagentaSoft else ClipperEmeraldSoft,
                                 tag = "link_bypass_mode_${mode.name.lowercase(Locale.US)}",
                             )
                         }
@@ -215,123 +217,135 @@ fun LinkBypassScreen(
                         color = InkSlate,
                     )
 
-                    // Intercept & Block Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Intercept & Block Ad Networks / Pop-ups",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = InkObsidian,
-                            )
-                            Text(
-                                text = "Blocks 55+ ad & tracker domains inside Headless Chromium so pages settle fast.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = InkSlate,
-                            )
-                        }
-                        Switch(
-                            checked = state.blockAdsAndTrackers,
-                            onCheckedChange = viewModel::toggleBlockAds,
-                            modifier = Modifier.testTag("link_bypass_adblock_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = StudioWhite,
-                                checkedTrackColor = ClipperEmerald,
-                            ),
-                        )
-                    }
-
-                    if (state.stackMode != BypassStackMode.FAST_HTTP_SCRAPER) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
+                    if (state.stackMode != BypassStackMode.AUTO_STEP_CRAWLER) {
+                        // Intercept & Block Controls
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "JS Countdown Wait Window",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    text = "Intercept & Block Ad Networks / Pop-ups",
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = InkObsidian,
                                 )
                                 Text(
-                                    text = "${state.headlessTimeoutSec}s max",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
-                                    color = ClipperCyan,
+                                    text = "Blocks 55+ ad & tracker domains inside Headless Chromium so pages settle fast.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSlate,
                                 )
                             }
-                            Slider(
-                                value = state.headlessTimeoutSec.toFloat(),
-                                onValueChange = { viewModel.setHeadlessTimeoutSec(it.toInt()) },
-                                valueRange = 4f..20f,
-                                steps = 15,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = ClipperCyan,
-                                    activeTrackColor = ClipperCyan,
+                            Switch(
+                                checked = state.blockAdsAndTrackers,
+                                onCheckedChange = viewModel::toggleBlockAds,
+                                modifier = Modifier.testTag("link_bypass_adblock_switch"),
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = StudioWhite,
+                                    checkedTrackColor = ClipperEmerald,
                                 ),
                             )
                         }
-                    }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            onClick = viewModel::runBypass,
-                            enabled = !state.isRunning && state.urlInput.isNotBlank(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ClipperEmerald,
-                                contentColor = StudioWhite,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(52.dp)
-                                .testTag("link_bypass_run_button"),
-                        ) {
-                            if (state.isRunning) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = StudioWhite,
+                        if (state.stackMode != BypassStackMode.FAST_HTTP_SCRAPER) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = "JS Countdown Wait Window",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = InkObsidian,
+                                    )
+                                    Text(
+                                        text = "${state.headlessTimeoutSec}s max",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
+                                        color = ClipperCyan,
+                                    )
+                                }
+                                Slider(
+                                    value = state.headlessTimeoutSec.toFloat(),
+                                    onValueChange = { viewModel.setHeadlessTimeoutSec(it.toInt()) },
+                                    valueRange = 4f..20f,
+                                    steps = 15,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = ClipperCyan,
+                                        activeTrackColor = ClipperCyan,
+                                    ),
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Resolving...", maxLines = 1)
-                            } else {
-                                Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(19.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(tr("Bypass & Extract Clean URL"), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
 
-                        if (state.isRunning) {
-                            OutlinedButton(
-                                onClick = viewModel::cancelBypass,
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.dp, ClipperRose),
-                                modifier = Modifier.height(52.dp),
-                            ) {
-                                Icon(Icons.Outlined.Stop, contentDescription = "Stop", tint = ClipperRose)
-                            }
-                        }
-                    }
-
-                    if (state.liveStatus.isNotBlank()) {
-                        Surface(
-                            color = ClipperCyanSoft.copy(alpha = 0.7f),
-                            shape = RoundedCornerShape(10.dp),
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = state.liveStatus,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
-                                color = InkObsidian,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            )
+                            Button(
+                                onClick = viewModel::runBypass,
+                                enabled = !state.isRunning && state.urlInput.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ClipperEmerald,
+                                    contentColor = StudioWhite,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp)
+                                    .testTag("link_bypass_run_button"),
+                            ) {
+                                if (state.isRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = StudioWhite,
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Resolving...", maxLines = 1)
+                                } else {
+                                    Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(tr("Bypass & Extract Clean URL"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+
+                            if (state.isRunning) {
+                                OutlinedButton(
+                                    onClick = viewModel::cancelBypass,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, ClipperRose),
+                                    modifier = Modifier.height(52.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Stop, contentDescription = "Stop", tint = ClipperRose)
+                                }
+                            }
+                        }
+
+                        if (state.liveStatus.isNotBlank()) {
+                            Surface(
+                                color = ClipperCyanSoft.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = state.liveStatus,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                    color = InkObsidian,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
+                }
+            }
+
+            if (state.stackMode == BypassStackMode.AUTO_STEP_CRAWLER) {
+                item {
+                    AutoStepRunnerPanel(
+                        urlInput = state.urlInput,
+                        testTagPrefix = "bypass_auto_step",
+                        onSendToDownloader = onSendToDownloader,
+                    )
                 }
             }
 

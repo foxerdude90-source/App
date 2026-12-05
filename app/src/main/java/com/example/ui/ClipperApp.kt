@@ -88,6 +88,7 @@ import com.example.core.i18n.LocalAppLanguage
 import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.tr
 import com.example.ui.components.ClipperTopBar
+import com.example.ui.features.assistant.LocalAssistantViewModel
 import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.bypass.LinkBypassViewModel
@@ -98,24 +99,30 @@ import com.example.ui.features.cutout.CutoutScreen
 import com.example.ui.features.cutout.CutoutViewModel
 import com.example.ui.features.fetch.FetchScreen
 import com.example.ui.features.fetch.FetchViewModel
+import com.example.ui.features.gallerymemory.GalleryMemoryViewModel
 import com.example.ui.features.image.ImageStudioViewModel
 import com.example.ui.features.maps.MapsScreen
 import com.example.ui.features.maps.MapsViewModel
 import com.example.ui.features.music.MusicDetectorViewModel
+import com.example.ui.features.notifications.NotificationInboxViewModel
 import com.example.ui.features.onboarding.AppLaunchGate
 import com.example.ui.features.onboarding.AppStartupViewModel
 import com.example.ui.features.onboarding.LanguageSelectionScreen
 import com.example.ui.features.onboarding.StartupLoadingScreen
+import com.example.ui.features.pdfstudio.PdfStudioViewModel
 import com.example.ui.features.seo.SeoTrendsViewModel
+import com.example.ui.features.storage.StorageForensicsViewModel
 import com.example.ui.features.studio.StudioScreen
 import com.example.ui.features.studio.StudioToolId
 import com.example.ui.features.studio.StudioViewModel
 import com.example.ui.features.upscale.UpscaleScreen
 import com.example.ui.features.upscale.UpscaleViewModel
+import com.example.ui.features.vault.PersonalVaultViewModel
 import com.example.ui.features.velocity.VelocityViewModel
 import com.example.ui.features.voice.VoiceScreen
 import com.example.ui.features.voice.VoiceViewModel
 import com.example.ui.features.webfetch.WebFetcherViewModel
+import com.example.ui.features.workspace.FileWorkspaceViewModel
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
 import com.example.ui.theme.InkObsidian
@@ -198,6 +205,13 @@ fun ClipperApp(
     comicScraperViewModel: ComicScraperViewModel = viewModel(),
     webFetcherViewModel: WebFetcherViewModel = viewModel(),
     linkBypassViewModel: LinkBypassViewModel = viewModel(),
+    localAssistantViewModel: LocalAssistantViewModel = viewModel(),
+    galleryMemoryViewModel: GalleryMemoryViewModel = viewModel(),
+    notificationInboxViewModel: NotificationInboxViewModel = viewModel(),
+    storageForensicsViewModel: StorageForensicsViewModel = viewModel(),
+    pdfStudioViewModel: PdfStudioViewModel = viewModel(),
+    personalVaultViewModel: PersonalVaultViewModel = viewModel(),
+    fileWorkspaceViewModel: FileWorkspaceViewModel = viewModel(),
 ) {
     val context = LocalContext.current
     val startupState by startupViewModel.uiState.collectAsStateWithLifecycle()
@@ -259,6 +273,13 @@ fun ClipperApp(
                             comicScraperViewModel = comicScraperViewModel,
                             webFetcherViewModel = webFetcherViewModel,
                             linkBypassViewModel = linkBypassViewModel,
+                            localAssistantViewModel = localAssistantViewModel,
+                            galleryMemoryViewModel = galleryMemoryViewModel,
+                            notificationInboxViewModel = notificationInboxViewModel,
+                            storageForensicsViewModel = storageForensicsViewModel,
+                            pdfStudioViewModel = pdfStudioViewModel,
+                            personalVaultViewModel = personalVaultViewModel,
+                            fileWorkspaceViewModel = fileWorkspaceViewModel,
                         )
                     }
                 }
@@ -422,6 +443,13 @@ private fun ClipperMainWorkspace(
     comicScraperViewModel: ComicScraperViewModel,
     webFetcherViewModel: WebFetcherViewModel,
     linkBypassViewModel: LinkBypassViewModel,
+    localAssistantViewModel: LocalAssistantViewModel,
+    galleryMemoryViewModel: GalleryMemoryViewModel,
+    notificationInboxViewModel: NotificationInboxViewModel,
+    storageForensicsViewModel: StorageForensicsViewModel,
+    pdfStudioViewModel: PdfStudioViewModel,
+    personalVaultViewModel: PersonalVaultViewModel,
+    fileWorkspaceViewModel: FileWorkspaceViewModel,
 ) {
     val strings = LocalAppStrings.current
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
@@ -521,6 +549,13 @@ private fun ClipperMainWorkspace(
                         comicScraperViewModel = comicScraperViewModel,
                         webFetcherViewModel = webFetcherViewModel,
                         linkBypassViewModel = linkBypassViewModel,
+                        localAssistantViewModel = localAssistantViewModel,
+                        galleryMemoryViewModel = galleryMemoryViewModel,
+                        notificationInboxViewModel = notificationInboxViewModel,
+                        storageForensicsViewModel = storageForensicsViewModel,
+                        pdfStudioViewModel = pdfStudioViewModel,
+                        personalVaultViewModel = personalVaultViewModel,
+                        fileWorkspaceViewModel = fileWorkspaceViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -611,6 +646,13 @@ private fun ClipperMainWorkspace(
                     comicScraperViewModel = comicScraperViewModel,
                     webFetcherViewModel = webFetcherViewModel,
                     linkBypassViewModel = linkBypassViewModel,
+                    localAssistantViewModel = localAssistantViewModel,
+                    galleryMemoryViewModel = galleryMemoryViewModel,
+                    notificationInboxViewModel = notificationInboxViewModel,
+                    storageForensicsViewModel = storageForensicsViewModel,
+                    pdfStudioViewModel = pdfStudioViewModel,
+                    personalVaultViewModel = personalVaultViewModel,
+                    fileWorkspaceViewModel = fileWorkspaceViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -649,6 +691,13 @@ private fun ClipperTabContent(
     comicScraperViewModel: ComicScraperViewModel,
     webFetcherViewModel: WebFetcherViewModel,
     linkBypassViewModel: LinkBypassViewModel,
+    localAssistantViewModel: LocalAssistantViewModel,
+    galleryMemoryViewModel: GalleryMemoryViewModel,
+    notificationInboxViewModel: NotificationInboxViewModel,
+    storageForensicsViewModel: StorageForensicsViewModel,
+    pdfStudioViewModel: PdfStudioViewModel,
+    personalVaultViewModel: PersonalVaultViewModel,
+    fileWorkspaceViewModel: FileWorkspaceViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     onSendUrlToDownloader: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -684,6 +733,13 @@ private fun ClipperTabContent(
                 comicScraperViewModel = comicScraperViewModel,
                 webFetcherViewModel = webFetcherViewModel,
                 linkBypassViewModel = linkBypassViewModel,
+                localAssistantViewModel = localAssistantViewModel,
+                galleryMemoryViewModel = galleryMemoryViewModel,
+                notificationInboxViewModel = notificationInboxViewModel,
+                storageForensicsViewModel = storageForensicsViewModel,
+                pdfStudioViewModel = pdfStudioViewModel,
+                personalVaultViewModel = personalVaultViewModel,
+                fileWorkspaceViewModel = fileWorkspaceViewModel,
                 onSendUrlToDownloader = onSendUrlToDownloader,
                 modifier = Modifier.fillMaxSize(),
             )

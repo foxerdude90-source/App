@@ -52,6 +52,8 @@ commonsCompress = "1.27.1"
 ttsEdgeJava = "1.3.4"
 jsoup = "1.18.3"
 startappSdk = "5.0.2"
+mlkitTextRecognition = "16.0.1"
+documentfile = "1.0.1"
 
 
 [libraries]
@@ -123,6 +125,8 @@ commons-compress = { group = "org.apache.commons", name = "commons-compress", ve
 tts-edge-java = { group = "io.github.whitemagic2014", name = "tts-edge-java", version.ref = "ttsEdgeJava" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 startapp-sdk = { group = "com.startapp", name = "inapp-sdk", version.ref = "startappSdk" }
+mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
+androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
 
 
 [plugins]

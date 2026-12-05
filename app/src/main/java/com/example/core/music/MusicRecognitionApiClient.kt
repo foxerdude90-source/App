@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
  */
 object MusicRecognitionApiClient {
 
-    private val client: OkHttpClient by lazy {
+    internal val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
@@ -449,7 +449,7 @@ object MusicRecognitionApiClient {
      * Queries Shazam's open v5 discovery endpoint with our mathematically generated binary frequency-peak signature.
      * Gracefully returns null on network error or non-match without throwing.
      */
-    private fun queryShazamOpenEndpoint(
+    internal fun queryShazamOpenEndpoint(
         pcm: FloatArray,
         sampleRateHz: Int,
         telemetry: MusicalTelemetry,
@@ -631,7 +631,7 @@ object MusicRecognitionApiClient {
         results.distinctBy { "${it.title.lowercase(Locale.US)}|${it.artist.lowercase(Locale.US)}" }
     }
 
-    private fun identifyFromMetadataCandidates(
+    internal fun identifyFromMetadataCandidates(
         candidates: List<ParsedMusicCandidate>,
         telemetry: MusicalTelemetry?,
         sourceLabel: String,
@@ -670,7 +670,7 @@ object MusicRecognitionApiClient {
      * Free Deezer Public Search API (`https://api.deezer.com/search`) — returns real artwork,
      * album, duration, ISRC, and 30-second MP3 preview URL with zero API key!
      */
-    private fun searchDeezerCatalog(
+    internal fun searchDeezerCatalog(
         titleQuery: String,
         artistQuery: String?,
         matchSource: MusicMatchSource,
@@ -736,7 +736,7 @@ object MusicRecognitionApiClient {
      * Free Apple iTunes Search API (`https://itunes.apple.com/search`) — zero API key, returns
      * high-res artwork, genre, release year, and 30-second AAC preview stream.
      */
-    private fun searchItunesCatalog(
+    internal fun searchItunesCatalog(
         query: String,
         matchSource: MusicMatchSource,
         telemetry: MusicalTelemetry?,
@@ -778,6 +778,86 @@ object MusicRecognitionApiClient {
                                 externalUrl = item.optString("trackViewUrl").takeIf { it.startsWith("http") },
                                 matchSource = matchSource,
                                 confidencePercent = (82 - i * 5).coerceAtLeast(66),
+                                telemetry = telemetry,
+                                sourceLabel = sourceLabel,
+                                sourceUrl = sourceUrl,
+                            ),
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Fetches official studio BPM & track details from Deezer's free public track endpoint
+     * (`https://api.deezer.com/track/{id}`) for real tempo/beat cross-verification.
+     */
+    internal fun fetchDeezerTrackBpm(deezerTrackId: Long): Float? {
+        if (deezerTrackId <= 0L) return null
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://api.deezer.com/track/$deezerTrackId")
+                .header("User-Agent", "ClipperAndroid/1.0")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val bpm = root.optDouble("bpm", 0.0).toFloat()
+                bpm.takeIf { it in 40f..240f }
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Searches the open MusicBrainz recording database (`musicbrainz.org/ws/2/recording/`)
+     * for deep cross-catalog verification when lyrics, artist, or titles are discovered.
+     */
+    internal fun searchMusicBrainzCatalog(
+        query: String,
+        telemetry: MusicalTelemetry?,
+        sourceLabel: String,
+        sourceUrl: String?,
+    ): List<IdentifiedSong> {
+        val clean = query.trim()
+        if (clean.length < 3) return emptyList()
+        val encoded = URLEncoder.encode(clean, "UTF-8")
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://musicbrainz.org/ws/2/recording/?query=$encoded&limit=4&fmt=json")
+                .header("User-Agent", "ClipperAndroid/2.0 (https://clipper.app)")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val recordings = root.optJSONArray("recordings") ?: return@runCatching emptyList()
+                buildList {
+                    for (i in 0 until recordings.length()) {
+                        val rec = recordings.optJSONObject(i) ?: continue
+                        val title = rec.optString("title").trim()
+                        val credits = rec.optJSONArray("artist-credit")
+                        val artist = credits?.optJSONObject(0)?.optString("name")?.trim()
+                            ?: credits?.optJSONObject(0)?.optJSONObject("artist")?.optString("name")?.trim()
+                            ?: ""
+                        if (title.isBlank() || artist.isBlank()) continue
+                        val lengthSec = (rec.optLong("length", 0L) / 1000L).toInt()
+                        val releases = rec.optJSONArray("releases")
+                        val firstRelease = releases?.optJSONObject(0)
+                        val album = firstRelease?.optString("title")?.takeIf { it.isNotBlank() }
+                        val year = firstRelease?.optString("date")?.take(4)?.takeIf { it.length == 4 }
+                        val mbScore = rec.optInt("score", 70)
+                        add(
+                            IdentifiedSong(
+                                id = "mb_${rec.optString("id", i.toString())}",
+                                title = title,
+                                artist = artist,
+                                album = album,
+                                releaseYear = year,
+                                durationSec = lengthSec,
+                                matchSource = MusicMatchSource.MUSICBRAINZ_CATALOG,
+                                confidencePercent = (60 + (mbScore * 0.30f).toInt()).coerceIn(62, 90),
                                 telemetry = telemetry,
                                 sourceLabel = sourceLabel,
                                 sourceUrl = sourceUrl,

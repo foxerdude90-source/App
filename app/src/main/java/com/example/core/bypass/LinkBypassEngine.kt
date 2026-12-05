@@ -116,7 +116,7 @@ object LinkBypassEngine {
         val normalizedUrl = normalizeInputUrl(rawUrl)
             ?: throw IllegalArgumentException("Please enter a valid http:// or https:// URL.")
 
-        if (stackMode == BypassStackMode.HEADLESS_BROWSER) {
+        if (stackMode == BypassStackMode.HEADLESS_BROWSER || stackMode == BypassStackMode.AUTO_STEP_CRAWLER) {
             onStatusUpdate("Launching headless Chromium WebView...")
             return runHeadlessChromiumBypass(
                 context = context,

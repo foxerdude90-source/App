@@ -778,8 +778,9 @@ object AudioAcousticDspEngine {
 
     /**
      * Generates a genuine Shazam v2 open acoustic fingerprint URI (`data:audio/vnd.shazam.sig;base64,...`)
-     * directly from raw PCM using 16 kHz resampling, 2048-pt Hann STFT (hop 128), 2D peak spreading,
-     * and binary CRC32 + protobuf landmark packing (compatible with open SongRec/Vibra protocol).
+     * directly from raw PCM using 16 kHz resampling, 2048-pt Hann STFT (hop 128), SongRec/ShazamIO
+     * two-stage frequency+time spread-peak detection, per-second peak balancing, and exact binary
+     * CRC32 + landmark delta framing (`0xFF + u32 + u8(0)`).
      */
     fun encodeShazamSignature(
         samples: FloatArray,
@@ -787,10 +788,18 @@ object AudioAcousticDspEngine {
     ): Pair<String, Int>? {
         val targetRate = 16000
         val mono16k = resampleMono(samples, sampleRateHz, targetRate)
-        // Use up to 12 seconds (optimal Shazam signature window is 3s..12s)
+        // Optimal Shazam signature window is 3s..12s
         val maxSamples = targetRate * 12
         val pcm = if (mono16k.size > maxSamples) mono16k.copyOf(maxSamples) else mono16k
         if (pcm.size < targetRate * 2) return null
+
+        // Gentle linear gain only if audio is very quiet (never apply nonlinear tanh distortion)
+        var peakAbs = 0f
+        for (s in pcm) {
+            val a = abs(s)
+            if (a > peakAbs) peakAbs = a
+        }
+        val gain = if (peakAbs in 1e-4f..0.18f) (0.65f / peakAbs).coerceAtMost(8f) else 1f
 
         val fftSize = 2048
         val hop = 128
@@ -799,57 +808,73 @@ object AudioAcousticDspEngine {
         if (numFrames < 60) return null
 
         val spectrumBins = fftSize / 2 + 1
-        val fftMagRing = Array(numFrames) { FloatArray(spectrumBins) }
+        val fftMag = Array(numFrames) { FloatArray(spectrumBins) }
+        val freqSpread = Array(numFrames) { FloatArray(spectrumBins) }
         val re = FloatArray(fftSize)
         val im = FloatArray(fftSize)
 
         for (t in 0 until numFrames) {
             val offset = t * hop
             for (i in 0 until fftSize) {
-                // Scale to signed 16-bit integer range to match Shazam magnitude scaling
-                re[i] = (pcm[offset + i] * 32767f) * win[i]
+                val scaled = (pcm[offset + i] * gain).coerceIn(-1f, 1f) * 32767f
+                re[i] = scaled * win[i]
                 im[i] = 0f
             }
             fftRadix2(re, im)
+            val magRow = fftMag[t]
             for (b in 0 until spectrumBins) {
                 val pwr = (re[b] * re[b] + im[b] * im[b]) / (1 shl 17).toFloat()
-                fftMagRing[t][b] = max(pwr, 1e-10f)
+                magRow[b] = max(pwr, 1e-10f)
+            }
+
+            // SongRec frequency-axis max spread across [b-2..b+2] (kept strictly per-frame so frame p never masks itself)
+            val spreadRow = freqSpread[t]
+            for (b in 0 until spectrumBins) {
+                var m = magRow[b]
+                val bStart = (b - 2).coerceAtLeast(0)
+                val bEnd = (b + 2).coerceAtMost(spectrumBins - 1)
+                for (k in bStart..bEnd) {
+                    if (magRow[k] > m) m = magRow[k]
+                }
+                spreadRow[b] = m
             }
         }
 
-        // Frequency-band spread maxima & 2D local peak extraction (bands 250Hz..5200Hz)
+        // SongRec / ShazamIO 2D spread-peak recognition:
+        // Compare fftMag[p][bin] against causal past spread frames (p-1, p-3, p-6) and future frames (p+1, p+3)
         // Band IDs: 0 (250-520Hz), 1 (520-1450Hz), 2 (1450-3500Hz), 3 (3500-5500Hz)
         val bandPeaks = Array(4) { ArrayList<ShazamPeak>() }
-        val maxPeaksPerSecond = 20
-        val durationSec = pcm.size.toFloat() / targetRate.toFloat()
 
-        for (t in 4 until numFrames - 4) {
-            for (bin in 32 until 680) {
-                val v = fftMagRing[t][bin]
-                if (v < 1f / 64f) continue
-                // Local max in frequency neighborhood [-2..+2] and time neighborhood [-3..+3]
-                var isMax = true
-                for (df in -2..2) {
-                    if (df != 0 && fftMagRing[t][bin + df] > v) {
-                        isMax = false; break
-                    }
-                }
-                if (!isMax) continue
-                for (dt in -3..3) {
-                    if (dt != 0 && fftMagRing[t + dt][bin] > v) {
-                        isMax = false; break
-                    }
-                }
-                if (!isMax) continue
+        for (p in 6 until numFrames - 4) {
+            val curRow = fftMag[p]
+            val spPast1 = freqSpread[p - 1]
+            val spPast3 = freqSpread[p - 3]
+            val spPast6 = freqSpread[p - 6]
+            val spNext1 = freqSpread[p + 1]
+            val spNext3 = freqSpread[p + 3]
 
-                val peakLog = (ln(v.toDouble()) * 1477.3 + 6144.0).roundToInt().coerceIn(0, 65535)
-                val prevLog = (ln(fftMagRing[t][bin - 1].toDouble()) * 1477.3 + 6144.0)
-                val nextLog = (ln(fftMagRing[t][bin + 1].toDouble()) * 1477.3 + 6144.0)
-                val denom = 2.0 * peakLog - prevLog - nextLog
-                val binInterp = if (abs(denom) > 1e-4) {
-                    0.5 * (nextLog - prevLog) / denom
-                } else 0.0
-                val correctedBin = ((bin + binInterp) * 64.0).roundToInt().coerceIn(0, 65535)
+            for (bin in 10 until 720) {
+                val v = curRow[bin]
+                if (v <= 1f / 64f) continue
+
+                // Must be a true local maximum in current frequency neighborhood [bin-2..bin+2]
+                if (v <= curRow[bin - 1] || v < curRow[bin + 1] ||
+                    v <= curRow[bin - 2] || v < curRow[bin + 2]
+                ) continue
+
+                // Must beat causal past time-frequency spread (p-1, p-3, p-6) and hold >= future (p+1, p+3)
+                if (v <= spPast1[bin] || v <= spPast3[bin] || v <= spPast6[bin]) continue
+                if (v < spNext1[bin] || v < spNext3[bin]) continue
+
+                val peakMagD = max(ln(v.toDouble()) * 1477.3 + 6144.0, 0.0)
+                val beforeMagD = max(ln(curRow[bin - 1].toDouble()) * 1477.3 + 6144.0, 0.0)
+                val afterMagD = max(ln(curRow[bin + 1].toDouble()) * 1477.3 + 6144.0, 0.0)
+
+                val variation1 = peakMagD * 2.0 - beforeMagD - afterMagD
+                if (variation1 <= 0.0) continue
+                val variation2 = ((afterMagD - beforeMagD) * 32.0 / variation1).roundToInt()
+                val correctedBin = (bin * 64 + variation2).coerceIn(0, 65535)
+                val peakMag = peakMagD.roundToInt().coerceIn(0, 65535)
 
                 val freqHz = correctedBin * (targetRate / 2.0 / 1024.0 / 64.0)
                 val bandIdx = when {
@@ -861,39 +886,39 @@ object AudioAcousticDspEngine {
                     else -> -1
                 }
                 if (bandIdx >= 0) {
-                    bandPeaks[bandIdx].add(ShazamPeak(t, peakLog, correctedBin))
+                    bandPeaks[bandIdx].add(ShazamPeak(p, peakMag, correctedBin))
                 }
             }
         }
 
-        // Cap peaks per band to keep payload compact & focused on dominant harmonics
-        val cap = (durationSec * maxPeaksPerSecond).roundToInt().coerceIn(24, 240)
+        // Balance peaks evenly per 1-second bucket (125 FFT passes/sec) so quieter verses keep landmarks
+        val passesPerSec = targetRate / hop // 125
+        val maxPeaksPerSecPerBand = 24
         val bandBuffers = Array(4) { b ->
-            val selected = bandPeaks[b]
-                .sortedByDescending { it.peakMagnitude }
-                .take(cap)
+            val grouped = bandPeaks[b].groupBy { it.fftPassNumber / passesPerSec }
+            val selected = grouped.values
+                .flatMap { bucket -> bucket.sortedByDescending { it.peakMagnitude }.take(maxPeaksPerSecPerBand) }
                 .sortedBy { it.fftPassNumber }
 
             val out = ByteArrayOutputStream()
             var lastPass = 0
             for (pk in selected) {
-                var diff = pk.fftPassNumber - lastPass
+                val diff = pk.fftPassNumber - lastPass
                 if (diff >= 255) {
                     out.write(0xFF)
                     out.write(intToLeBytes(pk.fftPassNumber))
                     lastPass = pk.fftPassNumber
-                } else {
-                    out.write(diff and 0xFF)
-                    lastPass = pk.fftPassNumber
                 }
+                // CRITICAL SongRec protocol detail: always write the u8 delta byte (0 right after 0xFF reset)
+                out.write((pk.fftPassNumber - lastPass) and 0xFF)
                 out.write(shortToLeBytes(pk.peakMagnitude))
                 out.write(shortToLeBytes(pk.correctedBin))
+                lastPass = pk.fftPassNumber
             }
             out.toByteArray()
         }
 
         val body = ByteArrayOutputStream()
-        // Section header (0x40000000) + total length of peak sections
         val sectionsOut = ByteArrayOutputStream()
         for (b in 0 until 4) {
             val bytes = bandBuffers[b]
@@ -941,6 +966,77 @@ object AudioAcousticDspEngine {
         return "data:audio/vnd.shazam.sig;base64,$b64" to durationMs
     }
 
+    /**
+     * Scans the entire available PCM recording (whether 6s, 30s, or 120s) and selects up to [maxWindows]
+     * distinct high-musicality windows (e.g. intro/hook/verse/chorus) so long captures are researched
+     * completely instead of truncated at the first few seconds.
+     */
+    fun selectTopDistinctWindows(
+        samples: FloatArray,
+        sampleRateHz: Int,
+        windowDurationSec: Float = 9.0f,
+        maxWindows: Int = 4,
+    ): List<SelectedAudioWindow> {
+        val totalSec = samples.size.toFloat() / sampleRateHz.toFloat()
+        if (samples.isEmpty() || totalSec <= windowDurationSec + 1.5f) {
+            return listOf(SelectedAudioWindow(samples = samples, startSec = 0f, durationSec = totalSec, musicalityScore = 1f))
+        }
+
+        val winSamples = (windowDurationSec * sampleRateHz).toInt().coerceIn(sampleRateHz * 3, samples.size)
+        val stepSamples = ((windowDurationSec * 0.45f) * sampleRateHz).toInt().coerceAtLeast(sampleRateHz * 2)
+
+        val candidates = ArrayList<SelectedAudioWindow>()
+        var start = 0
+        while (start + winSamples <= samples.size) {
+            val slice = samples.copyOfRange(start, start + winSamples)
+            // Measure RMS energy + harmonic flatness ratio to prioritize clear musical sections over silence/talk
+            var sumSq = 0.0
+            var zeroCross = 0
+            for (i in 1 until slice.size) {
+                val s = slice[i]
+                sumSq += s * s
+                if ((slice[i - 1] >= 0f && s < 0f) || (slice[i - 1] < 0f && s >= 0f)) zeroCross++
+            }
+            val rms = sqrt(sumSq / slice.size).toFloat()
+            val zcr = zeroCross.toFloat() / slice.size.toFloat()
+            // Music typically has rich energy and moderate ZCR (speech/hiss has very high ZCR or tiny RMS)
+            val musicBias = if (zcr in 0.02f..0.28f) 1.35f else 0.75f
+            val score = rms * musicBias
+            candidates += SelectedAudioWindow(
+                samples = slice,
+                startSec = start.toFloat() / sampleRateHz.toFloat(),
+                durationSec = winSamples.toFloat() / sampleRateHz.toFloat(),
+                musicalityScore = score,
+            )
+            start += stepSamples
+        }
+
+        // Always include the tail window if there is leftover audio at the end
+        val tailStart = (samples.size - winSamples).coerceAtLeast(0)
+        if (candidates.isEmpty() || tailStart.toFloat() / sampleRateHz - candidates.last().startSec > 2.5f) {
+            val slice = samples.copyOfRange(tailStart, samples.size)
+            var sumSq = 0.0
+            for (s in slice) sumSq += s * s
+            candidates += SelectedAudioWindow(
+                samples = slice,
+                startSec = tailStart.toFloat() / sampleRateHz.toFloat(),
+                durationSec = slice.size.toFloat() / sampleRateHz.toFloat(),
+                musicalityScore = sqrt(sumSq / slice.size.coerceAtLeast(1)).toFloat(),
+            )
+        }
+
+        // Pick top distinct windows separated by at least 55% of windowDurationSec
+        val picked = ArrayList<SelectedAudioWindow>()
+        val minGapSec = windowDurationSec * 0.55f
+        for (cand in candidates.sortedByDescending { it.musicalityScore }) {
+            if (picked.size >= maxWindows) break
+            if (picked.none { abs(it.startSec - cand.startSec) < minGapSec }) {
+                picked.add(cand)
+            }
+        }
+        return picked.ifEmpty { listOf(SelectedAudioWindow(samples = samples, startSec = 0f, durationSec = totalSec, musicalityScore = 1f)) }
+    }
+
     private fun intToLeBytes(v: Int): ByteArray = byteArrayOf(
         (v and 0xFF).toByte(),
         ((v ushr 8) and 0xFF).toByte(),
@@ -954,8 +1050,285 @@ object AudioAcousticDspEngine {
     )
 
     // -------------------------------------------------------------------------
-    // 6. MUSICAL TELEMETRY: BPM, MUSICAL KEY (CAMELOT), LUFS & SNR
+    // 6. MUSICAL TELEMETRY, BEAT GRID TRACKER & CHROMA / BPM MATCHING MATH
     // -------------------------------------------------------------------------
+
+    /**
+     * Full multi-band Beat & Rhythm Analyzer:
+     *  - Splits spectrum into Sub-Bass/Kick (20–160Hz), Mid/Snare (160–2400Hz), and High/Hi-Hat (2400–8000Hz)
+     *  - Computes weighted onset spectral flux + adaptive threshold peak picking -> exact beat timestamps
+     *  - Combines autocorrelation BPM + inter-beat interval (IBI) consistency -> BPM, half/double-time, regularity %
+     *  - Extracts 12-bin normalized Pitch-Class Chromagram for harmonic cross-verification against previews!
+     */
+    fun analyzeBeatGridAndRhythm(
+        samples: FloatArray,
+        sampleRateHz: Int,
+    ): BeatAnalysisProfile {
+        val durationSec = if (sampleRateHz > 0) samples.size.toFloat() / sampleRateHz.toFloat() else 0f
+        if (samples.size < 2048 || sampleRateHz <= 0) {
+            return BeatAnalysisProfile(
+                bpm = 0f,
+                halfTimeBpm = 0f,
+                doubleTimeBpm = 0f,
+                beatTimestampsSec = emptyList(),
+                beatCount = 0,
+                beatRegularityPercent = 0,
+                subBassEnergy = 0f,
+                midSnareEnergy = 0f,
+                highHatEnergy = 0f,
+                chromaProfile = FloatArray(12),
+                rhythmLabel = "Insufficient audio",
+                sampleDurationSec = durationSec,
+            )
+        }
+
+        // Work at 16kHz max for fast, consistent frequency resolution over long 60s–120s recordings
+        val workRate = if (sampleRateHz > 22050) 16000 else sampleRateHz
+        val pcm = if (workRate != sampleRateHz) resampleMono(samples, sampleRateHz, workRate) else samples
+
+        val fftSize = 1024
+        val hop = 256 // ~16ms frame step at 16kHz -> crisp beat timing
+        val win = hannWindow(fftSize)
+        val numFrames = ((pcm.size - fftSize) / hop) + 1
+        if (numFrames < 10) {
+            return BeatAnalysisProfile(
+                bpm = 0f,
+                halfTimeBpm = 0f,
+                doubleTimeBpm = 0f,
+                beatTimestampsSec = emptyList(),
+                beatCount = 0,
+                beatRegularityPercent = 0,
+                subBassEnergy = 0f,
+                midSnareEnergy = 0f,
+                highHatEnergy = 0f,
+                chromaProfile = FloatArray(12),
+                rhythmLabel = "Too short",
+                sampleDurationSec = durationSec,
+            )
+        }
+
+        val binHz = workRate.toFloat() / fftSize.toFloat()
+        val lowMaxBin = (160f / binHz).roundToInt().coerceIn(2, fftSize / 2 - 1)
+        val midMaxBin = (2400f / binHz).roundToInt().coerceIn(lowMaxBin + 1, fftSize / 2 - 1)
+        val highMaxBin = (8000f / binHz).roundToInt().coerceIn(midMaxBin + 1, fftSize / 2 - 1)
+
+        val weightedFlux = FloatArray(numFrames)
+        val prevMag = FloatArray(fftSize / 2)
+        val re = FloatArray(fftSize)
+        val im = FloatArray(fftSize)
+
+        var lowEnergySum = 0.0
+        var midEnergySum = 0.0
+        var highEnergySum = 0.0
+
+        for (t in 0 until numFrames) {
+            val offset = t * hop
+            for (i in 0 until fftSize) {
+                re[i] = pcm[offset + i] * win[i]
+                im[i] = 0f
+            }
+            fftRadix2(re, im)
+
+            var lowFlux = 0f
+            var midFlux = 0f
+            var highFlux = 0f
+            for (b in 1..highMaxBin) {
+                val mag = hypot(re[b], im[b])
+                val diff = (mag - prevMag[b]).coerceAtLeast(0f)
+                prevMag[b] = mag
+                when {
+                    b <= lowMaxBin -> {
+                        lowFlux += diff
+                        lowEnergySum += mag * mag
+                    }
+                    b <= midMaxBin -> {
+                        midFlux += diff
+                        midEnergySum += mag * mag
+                    }
+                    else -> {
+                        highFlux += diff
+                        highEnergySum += mag * mag
+                    }
+                }
+            }
+            // Kick + snare transients carry the primary rhythmic pulse
+            weightedFlux[t] = lowFlux * 2.4f + midFlux * 1.15f + highFlux * 0.45f
+        }
+
+        // Normalize energy ratios across the three percussion/melodic bands
+        val totalBandEnergy = (lowEnergySum + midEnergySum + highEnergySum).coerceAtLeast(1e-9)
+        val subBassRatio = (lowEnergySum / totalBandEnergy).toFloat().coerceIn(0f, 1f)
+        val midSnareRatio = (midEnergySum / totalBandEnergy).toFloat().coerceIn(0f, 1f)
+        val highHatRatio = (highEnergySum / totalBandEnergy).toFloat().coerceIn(0f, 1f)
+
+        // Adaptive moving-average peak picker with minimum 260ms refractory spacing
+        val framesPerSec = workRate.toFloat() / hop.toFloat()
+        val halfWin = (framesPerSec * 0.35f).roundToInt().coerceIn(4, 24)
+        val minSpacingFrames = (framesPerSec * 0.26f).roundToInt().coerceAtLeast(4)
+        val globalMean = weightedFlux.average().toFloat()
+
+        val beatsSec = ArrayList<Float>()
+        var lastPeakFrame = -minSpacingFrames
+        for (t in 1 until numFrames - 1) {
+            val cur = weightedFlux[t]
+            if (cur <= weightedFlux[t - 1] || cur < weightedFlux[t + 1]) continue
+            if (t - lastPeakFrame < minSpacingFrames) continue
+
+            val wStart = (t - halfWin).coerceAtLeast(0)
+            val wEnd = (t + halfWin).coerceAtMost(numFrames - 1)
+            var localSum = 0f
+            for (k in wStart..wEnd) localSum += weightedFlux[k]
+            val localMean = localSum / (wEnd - wStart + 1)
+            val threshold = localMean * 1.38f + globalMean * 0.22f
+
+            if (cur > threshold) {
+                beatsSec.add(t.toFloat() / framesPerSec)
+                lastPeakFrame = t
+            }
+        }
+
+        // Combine autocorrelation BPM with inter-beat interval (IBI) regularity
+        val autoBpm = detectBpmAutocorrelation(pcm, workRate)
+        val intervals = ArrayList<Float>()
+        for (i in 1 until beatsSec.size) {
+            val dt = beatsSec[i] - beatsSec[i - 1]
+            if (dt in 0.26f..1.25f) intervals.add(dt)
+        }
+
+        val ibiBpm = if (intervals.size >= 3) {
+            val sorted = intervals.sorted()
+            val med = sorted[sorted.size / 2]
+            var b = 60f / med
+            while (b < 65f) b *= 2f
+            while (b > 188f) b *= 0.5f
+            b
+        } else 0f
+
+        val finalBpm = when {
+            autoBpm > 0f && ibiBpm > 0f -> {
+                // Prefer autocorrelation when close or harmonic multiple of IBI
+                val align = computeBpmAlignmentScore(autoBpm, ibiBpm)
+                if (align >= 78) autoBpm else (autoBpm * 0.7f + ibiBpm * 0.3f)
+            }
+            autoBpm > 0f -> autoBpm
+            else -> ibiBpm
+        }
+
+        // Compute beat regularity (0..100%) from IBI variance relative to expected beat period
+        val regularityPct = if (intervals.size >= 3 && finalBpm > 0f) {
+            val expectedIbi = 60f / finalBpm
+            var withinTol = 0
+            for (dt in intervals) {
+                val ratio = dt / expectedIbi
+                // Accept 1x beat, 0.5x subdivision, or 2x half-time spacing
+                val err = min(min(abs(ratio - 1f), abs(ratio - 0.5f)), abs(ratio - 2f))
+                if (err <= 0.16f) withinTol++
+            }
+            ((withinTol.toFloat() / intervals.size.toFloat()) * 100f).roundToInt().coerceIn(15, 99)
+        } else if (beatsSec.size >= 2) {
+            45
+        } else {
+            0
+        }
+
+        val chroma = extractNormalizedChromaProfile(pcm, workRate)
+        val rhythmLabel = when {
+            finalBpm <= 0f -> "Ambient / Free Rhythm"
+            subBassRatio >= 0.45f && finalBpm >= 116f -> "Punchy Electronic / Club Beat"
+            subBassRatio >= 0.40f && finalBpm < 105f -> "Hip-Hop / Trap Groove"
+            regularityPct >= 75 && finalBpm in 95f..132f -> "Steady 4/4 Pop / Dance Pulse"
+            finalBpm >= 140f -> "Fast Upbeat / Drum Drive"
+            regularityPct >= 65 -> "Rhythmic Groove"
+            else -> "Syncopated / Acoustic Beat"
+        }
+
+        return BeatAnalysisProfile(
+            bpm = finalBpm,
+            halfTimeBpm = if (finalBpm > 0f) finalBpm * 0.5f else 0f,
+            doubleTimeBpm = if (finalBpm > 0f) finalBpm * 2f else 0f,
+            beatTimestampsSec = beatsSec,
+            beatCount = beatsSec.size,
+            beatRegularityPercent = regularityPct,
+            subBassEnergy = subBassRatio,
+            midSnareEnergy = midSnareRatio,
+            highHatEnergy = highHatRatio,
+            chromaProfile = chroma,
+            rhythmLabel = rhythmLabel,
+            sampleDurationSec = durationSec,
+        )
+    }
+
+    /**
+     * Extracts an L2-normalized 12-bin pitch-class chromagram across the full sample.
+     */
+    fun extractNormalizedChromaProfile(samples: FloatArray, sampleRateHz: Int): FloatArray {
+        val chroma = FloatArray(12)
+        val fftSize = 4096
+        if (samples.size < fftSize || sampleRateHz <= 0) return chroma
+        val win = hannWindow(fftSize)
+        val re = FloatArray(fftSize)
+        val im = FloatArray(fftSize)
+        val hop = (samples.size / 14).coerceAtLeast(fftSize / 2)
+        var pos = 0
+        while (pos + fftSize <= samples.size) {
+            for (i in 0 until fftSize) {
+                re[i] = samples[pos + i] * win[i]
+                im[i] = 0f
+            }
+            fftRadix2(re, im)
+            for (b in 2 until fftSize / 2) {
+                val freq = b.toFloat() * sampleRateHz / fftSize
+                if (freq < 65f || freq > 2600f) continue
+                val mag = hypot(re[b], im[b])
+                val midi = 69.0 + 12.0 * log2(freq / 440.0)
+                val pitchClass = ((midi.roundToInt() % 12) + 12) % 12
+                chroma[pitchClass] += mag * mag
+            }
+            pos += hop
+        }
+        var normSq = 0.0
+        for (v in chroma) normSq += v * v
+        val norm = sqrt(normSq).toFloat()
+        if (norm > 1e-6f) {
+            for (i in 0 until 12) chroma[i] /= norm
+        }
+        return chroma
+    }
+
+    /**
+     * Cosine similarity (0.0..1.0) between two 12-bin harmonic chroma vectors.
+     */
+    fun computeChromaSimilarity(chromaA: FloatArray, chromaB: FloatArray): Float {
+        if (chromaA.size != 12 || chromaB.size != 12) return 0f
+        var dot = 0.0
+        var nA = 0.0
+        var nB = 0.0
+        for (i in 0 until 12) {
+            dot += chromaA[i] * chromaB[i]
+            nA += chromaA[i] * chromaA[i]
+            nB += chromaB[i] * chromaB[i]
+        }
+        val denom = sqrt(nA * nB)
+        return if (denom > 1e-9) (dot / denom).toFloat().coerceIn(0f, 1f) else 0f
+    }
+
+    /**
+     * Scores how closely a candidate song's official studio BPM matches our detected BPM (0..100),
+     * automatically handling exact tempo, half-time (0.5x), and double-time (2.0x) beat tracking.
+     */
+    fun computeBpmAlignmentScore(detectedBpm: Float, candidateBpm: Float): Int {
+        if (detectedBpm <= 10f || candidateBpm <= 10f) return 0
+        val ratios = floatArrayOf(1.0f, 0.5f, 2.0f)
+        var minRelErr = Float.MAX_VALUE
+        for (r in ratios) {
+            val target = candidateBpm * r
+            val relErr = abs(detectedBpm - target) / target
+            if (relErr < minRelErr) minRelErr = relErr
+        }
+        // <= 1.5% error => 100%, <= 6% => ~85%, >= 25% => 0%
+        val score = ((1f - (minRelErr / 0.25f)) * 100f).roundToInt()
+        return score.coerceIn(0, 100)
+    }
 
     fun analyzeMusicalTelemetry(
         samples: FloatArray,

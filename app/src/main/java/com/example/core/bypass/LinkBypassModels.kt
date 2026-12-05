@@ -23,6 +23,11 @@ enum class BypassStackMode(
         badge = "CHROMIUM V8",
         description = "Real invisible Chromium WebView executing JavaScript, waiting out timers, blocking third-party ad/tracker networks, and sniffing XHR/Fetch JSON.",
     ),
+    AUTO_STEP_CRAWLER(
+        label = "Auto-Step Crawler",
+        badge = "AUTO AGENT",
+        description = "Autonomously crawls multi-step ad walls, scrolls rant pages, waits out countdowns, clicks verified Verify / Next / Get Link buttons, and captures the final download or unlocked code.",
+    ),
 }
 
 enum class SignalSource(val label: String) {
