@@ -34,6 +34,11 @@ enum class UnlockedContentKind(val label: String) {
     EXTRACTED_LINKS("Target Link Captured"),
 }
 
+data class KeywordWeightRule(
+    val keyword: String,
+    val weight: Int,
+)
+
 data class AutoStepConfig(
     val maxSteps: Int = 20,
     val maxDurationSec: Int = 180,
@@ -42,6 +47,10 @@ data class AutoStepConfig(
     val turboTimerBoost: Boolean = false,
     val autoScrollPages: Boolean = true,
     val preferDesktopAgent: Boolean = false,
+    val customKeywordWeights: List<KeywordWeightRule> = emptyList(),
+    val useLocalOllama: Boolean = false,
+    val ollamaEndpoint: String = "http://127.0.0.1:11434",
+    val ollamaModel: String = "qwen2.5:0.5b",
 )
 
 data class DomCandidateAction(

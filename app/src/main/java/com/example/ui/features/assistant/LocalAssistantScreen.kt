@@ -59,19 +59,31 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.assistant.ActionApprovalStatus
 import com.example.core.assistant.AssistantMessage
 import com.example.core.assistant.AssistantNote
+import com.example.core.assistant.DeviceFolderEntry
 import com.example.core.assistant.IndexedLocalDocument
 import com.example.core.assistant.LocalLlmBackend
+import com.example.core.llm.OllamaServerStatus
+import com.example.ui.components.LocalOllamaManagerCard
+import com.example.ui.theme.ClipperAmber
+import com.example.ui.theme.ClipperAmberSoft
+import com.example.ui.theme.ClipperEmerald
+import com.example.ui.theme.ClipperEmeraldSoft
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
+import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkObsidian
 import com.example.ui.theme.InkSlate
-import com.example.ui.theme.ClipperEmerald
-import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSnow
 import com.example.ui.theme.StudioWhite
@@ -86,6 +98,11 @@ fun LocalAssistantScreen(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) viewModel.importLocalDocuments(uris)
+    }
+    val folderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { treeUri ->
+        if (treeUri != null) viewModel.connectDeviceFolder(treeUri)
     }
 
     Column(
@@ -194,9 +211,15 @@ fun LocalAssistantScreen(
 
             AssistantTab.FILES -> AssistantFilesPane(
                 state = state,
+                onConnectFolder = { folderPicker.launch(null) },
                 onPickFiles = {
                     filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*"))
                 },
+                onOpenConnectedFolder = { uri, name -> viewModel.openFolderInBrowser(uri, name, pushToStack = false) },
+                onDisconnectFolder = viewModel::disconnectDeviceFolder,
+                onBrowserUp = viewModel::navigateBrowserUp,
+                onFetchBrowserEntry = viewModel::fetchFileFromBrowser,
+                onIndexCurrentFolder = viewModel::indexAllFilesInCurrentFolder,
                 onSummarize = viewModel::summarizeSelectedDocument,
                 onRemoveDoc = viewModel::removeDocument,
                 modifier = Modifier.weight(1f),
@@ -217,6 +240,7 @@ fun LocalAssistantScreen(
                 onEndpointChange = viewModel::updateLlmEndpoint,
                 onSelectModel = viewModel::selectLlmModel,
                 onProbe = viewModel::probeLocalServer,
+                onOllamaStatusChanged = viewModel::applyOllamaServerStatus,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -438,7 +462,13 @@ private fun AssistantMessageCard(
 @Composable
 private fun AssistantFilesPane(
     state: LocalAssistantUiState,
+    onConnectFolder: () -> Unit,
     onPickFiles: () -> Unit,
+    onOpenConnectedFolder: (String, String) -> Unit,
+    onDisconnectFolder: (String) -> Unit,
+    onBrowserUp: () -> Unit,
+    onFetchBrowserEntry: (DeviceFolderEntry) -> Unit,
+    onIndexCurrentFolder: () -> Unit,
     onSummarize: (IndexedLocalDocument) -> Unit,
     onRemoveDoc: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -448,18 +478,226 @@ private fun AssistantFilesPane(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Device File Manager Access & Verification Card
         item {
-            Button(
-                onClick = onPickFiles,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
+            val hasFolders = state.connectedFolders.isNotEmpty()
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StudioWhite,
+                border = BorderStroke(1.dp, if (hasFolders) ClipperEmerald.copy(alpha = 0.45f) else StudioBorder),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("assistant_select_files_button"),
+                    .testTag("assistant_file_manager_card"),
             ) {
-                Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Select Local Files to Index (TXT, MD, CSV, JSON, HTML)")
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.VerifiedUser,
+                                contentDescription = null,
+                                tint = if (hasFolders) ClipperEmerald else ClipperAmber,
+                            )
+                            Column {
+                                Text(
+                                    text = "Device File Manager Access",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkObsidian,
+                                )
+                                Text(
+                                    text = if (hasFolders) {
+                                        "Verified • ${state.connectedFolders.size} device folder(s) ready to browse & fetch"
+                                    } else {
+                                        "Grant folder access (Downloads, Documents, etc.) to browse and fetch device files"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSlate,
+                                )
+                            }
+                        }
+                        Surface(
+                            color = if (hasFolders) ClipperEmeraldSoft else ClipperAmberSoft,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = if (hasFolders) "VERIFIED" else "GRANT",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (hasFolders) ClipperEmerald else ClipperAmber,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onConnectFolder,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("assistant_connect_folder_button"),
+                        ) {
+                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Browse Folder", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onPickFiles,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("assistant_select_files_button"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Pick Files", maxLines = 1)
+                        }
+                    }
+
+                    if (state.connectedFolders.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            state.connectedFolders.forEach { folder ->
+                                val selected = state.browsingFolderUri == folder.uriString
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onOpenConnectedFolder(folder.uriString, folder.displayName) },
+                                    label = { Text(folder.displayName, maxLines = 1) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Disconnect ${folder.displayName}",
+                                            modifier = Modifier
+                                                .size(15.dp)
+                                                .clickable { onDisconnectFolder(folder.uriString) },
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Interactive Device Folder Browser (when a connected folder is open)
+        if (state.browsingFolderUri != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StudioWhite,
+                    border = BorderStroke(1.dp, ClipperIndigo.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            IconButton(onClick = onBrowserUp, modifier = Modifier.size(36.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Up folder", tint = ClipperIndigo)
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = state.browsingFolderName.ifBlank { "Device Folder" },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkObsidian,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${state.browserEntries.size} item(s) • Tap folder to open or Fetch to index",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSlate,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onIndexCurrentFolder,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Index Docs", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+
+                        if (state.browserEntries.isEmpty()) {
+                            Text(
+                                text = "This folder is empty.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkMuted,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            state.browserEntries.take(25).forEach { entry ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = StudioSnow,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onFetchBrowserEntry(entry) },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
+                                            contentDescription = null,
+                                            tint = if (entry.isDirectory) ClipperAmber else ClipperIndigo,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = entry.name,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = InkObsidian,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = if (entry.isDirectory) "Folder • Tap to open" else "${(entry.sizeBytes / 1024L).coerceAtLeast(1)} KB • ${entry.mimeType}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = InkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        if (!entry.isDirectory) {
+                                            OutlinedButton(
+                                                onClick = { onFetchBrowserEntry(entry) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            ) {
+                                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Fetch", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -696,11 +934,14 @@ private fun AssistantLocalModelPane(
     onEndpointChange: (String) -> Unit,
     onSelectModel: (String) -> Unit,
     onProbe: () -> Unit,
+    onOllamaStatusChanged: (OllamaServerStatus) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cfg = state.llmConfig
     LazyColumn(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("assistant_local_ai_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -720,7 +961,7 @@ private fun AssistantLocalModelPane(
                         )
                     }
                     Text(
-                        "Deterministic offline tools handle search, math, summarization, and note organization with zero hallucinations. Optionally connect a local open-source model server (Ollama / llama.cpp on localhost or LAN).",
+                        "Deterministic offline tools handle search, math, summarization, and note organization with zero hallucinations. Start and manage your local Ollama server below to download and run lightweight local models.",
                         style = MaterialTheme.typography.bodySmall,
                         color = InkSlate,
                     )
@@ -734,7 +975,7 @@ private fun AssistantLocalModelPane(
                         )
                     }
 
-                    if (cfg.backend != LocalLlmBackend.DETERMINISTIC_ONLY) {
+                    if (cfg.backend == LocalLlmBackend.LLAMA_CPP_LOCAL) {
                         OutlinedTextField(
                             value = cfg.endpointUrl,
                             onValueChange = onEndpointChange,
@@ -781,6 +1022,18 @@ private fun AssistantLocalModelPane(
                     }
                 }
             }
+        }
+
+        // Full Local Ollama Server Control & Model Downloader Card
+        item {
+            LocalOllamaManagerCard(
+                endpoint = cfg.endpointUrl.ifBlank { "http://127.0.0.1:11434" },
+                selectedModel = cfg.selectedModel,
+                onEndpointChange = onEndpointChange,
+                onModelSelected = onSelectModel,
+                onServerStatusChanged = onOllamaStatusChanged,
+                testTagPrefix = "assistant_ollama",
+            )
         }
     }
 }

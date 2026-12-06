@@ -29,6 +29,7 @@ data class GalleryMemoryUiState(
     val scanCurrent: Int = 0,
     val scanTotal: Int = 0,
     val scanStatus: String = "",
+    val connectedFolders: List<Pair<Uri, String>> = emptyList(),
     val connectedFolderNames: List<String> = emptyList(),
 )
 
@@ -40,11 +41,42 @@ class GalleryMemoryViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            val saved = GalleryOcrMemoryEngine.loadIndex(getApplication())
+            val ctx = getApplication<Application>()
+            val saved = GalleryOcrMemoryEngine.loadIndex(ctx)
+            val persistedFolders = loadVerifiedPersistedFolders(ctx)
             _uiState.update { state ->
                 state.copy(
                     indexedMemories = saved,
+                    connectedFolders = persistedFolders,
+                    connectedFolderNames = persistedFolders.map { it.second },
                     searchResults = GalleryOcrMemoryEngine.searchMemory(saved, state.searchQuery, state.selectedCollection),
+                )
+            }
+        }
+    }
+
+    private fun loadVerifiedPersistedFolders(ctx: Application): List<Pair<Uri, String>> {
+        val persisted = runCatching { ctx.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        return persisted
+            .filter { it.isReadPermission }
+            .mapNotNull { perm ->
+                val doc = runCatching { DocumentFile.fromTreeUri(ctx, perm.uri) }.getOrNull()
+                if (doc != null && doc.exists() && doc.isDirectory) {
+                    perm.uri to (doc.name?.takeIf { it.isNotBlank() } ?: "Photo Folder")
+                } else {
+                    null
+                }
+            }
+            .distinctBy { it.first }
+    }
+
+    fun refreshVerifiedFolders() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val persisted = loadVerifiedPersistedFolders(getApplication())
+            _uiState.update {
+                it.copy(
+                    connectedFolders = persisted,
+                    connectedFolderNames = persisted.map { p -> p.second },
                 )
             }
         }
@@ -93,17 +125,24 @@ class GalleryMemoryViewModel(application: Application) : AndroidViewModel(applic
                 treeUri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
+        }.onFailure {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
-        val folderName = DocumentFile.fromTreeUri(ctx, treeUri)?.name ?: "Gallery Folder"
+        val folderName = runCatching { DocumentFile.fromTreeUri(ctx, treeUri)?.name }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "Gallery Folder"
         scanJob?.cancel()
         scanJob = viewModelScope.launch {
             _uiState.update {
+                val updatedFolders = (it.connectedFolders + (treeUri to folderName)).distinctBy { p -> p.first }
                 it.copy(
                     isScanning = true,
                     scanCurrent = 0,
                     scanTotal = 0,
-                    scanStatus = "Listing images inside $folderName...",
-                    connectedFolderNames = (it.connectedFolderNames + folderName).distinct(),
+                    scanStatus = "Verified \"$folderName\" — listing images...",
+                    connectedFolders = updatedFolders,
+                    connectedFolderNames = updatedFolders.map { p -> p.second },
                 )
             }
             val images = GalleryOcrMemoryEngine.collectImagesFromTreeUri(ctx, treeUri, maxImages = 200)
@@ -116,6 +155,58 @@ class GalleryMemoryViewModel(application: Application) : AndroidViewModel(applic
             runBatchOcrScanInternal(
                 targets = images.map { Triple(it.first, it.second, folderName) },
                 folderLabel = folderName,
+            )
+        }
+    }
+
+    fun rescanAllVerifiedFolders() {
+        val folders = _uiState.value.connectedFolders
+        if (folders.isEmpty()) {
+            _uiState.update {
+                it.copy(scanStatus = "No verified photo folders yet — tap Verify Photo Folder to grant Screenshots or DCIM.")
+            }
+            return
+        }
+        val ctx = getApplication<Application>()
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    scanCurrent = 0,
+                    scanTotal = 0,
+                    scanStatus = "Scanning ${folders.size} verified photo folder(s)...",
+                )
+            }
+            val allTargets = mutableListOf<Triple<Uri, String?, String>>()
+            folders.forEach { (treeUri, name) ->
+                val imgs = GalleryOcrMemoryEngine.collectImagesFromTreeUri(ctx, treeUri, maxImages = 150)
+                imgs.forEach { (u, imgName) -> allTargets += Triple(u, imgName, name) }
+            }
+            if (allTargets.isEmpty()) {
+                _uiState.update {
+                    it.copy(isScanning = false, scanStatus = "No images found across ${folders.size} verified folder(s).")
+                }
+                return@launch
+            }
+            runBatchOcrScanInternal(targets = allTargets, folderLabel = "${folders.size} verified folders")
+        }
+    }
+
+    fun disconnectGalleryFolder(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        runCatching {
+            ctx.contentResolver.releasePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        _uiState.update { state ->
+            val remaining = state.connectedFolders.filterNot { it.first == treeUri }
+            state.copy(
+                connectedFolders = remaining,
+                connectedFolderNames = remaining.map { it.second },
+                scanStatus = "Disconnected photo folder access.",
             )
         }
     }

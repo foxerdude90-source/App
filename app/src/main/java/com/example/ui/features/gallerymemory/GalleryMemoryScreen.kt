@@ -25,12 +25,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -62,13 +66,16 @@ import coil.compose.AsyncImage
 import com.example.core.gallerymemory.IndexedImageMemory
 import com.example.core.gallerymemory.MemoryCollection
 import com.example.core.gallerymemory.MemorySearchHit
+import com.example.ui.theme.ClipperAmber
+import com.example.ui.theme.ClipperAmberSoft
+import com.example.ui.theme.ClipperEmerald
+import com.example.ui.theme.ClipperEmeraldSoft
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
+import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkObsidian
 import com.example.ui.theme.InkSlate
-import com.example.ui.theme.ClipperEmerald
-import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSnow
 import com.example.ui.theme.StudioWhite
@@ -104,6 +111,132 @@ fun GalleryMemoryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Gallery & Photos Access Verification Card
+            item {
+                val hasVerified = state.connectedFolders.isNotEmpty()
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = StudioWhite,
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasVerified) ClipperEmerald.copy(alpha = 0.5f) else ClipperAmber.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("gallery_verification_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = if (hasVerified) ClipperEmerald else ClipperAmber,
+                                )
+                                Text(
+                                    text = "Photos & Gallery Access Verification",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkObsidian,
+                                )
+                            }
+                            Surface(
+                                color = if (hasVerified) ClipperEmeraldSoft else ClipperAmberSoft,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = if (hasVerified) "VERIFIED (${state.connectedFolders.size})" else "VERIFY PHOTOS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (hasVerified) ClipperEmerald else ClipperAmber,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = if (hasVerified) {
+                                "Verified gallery folders persist across restarts. Tap Re-Scan All anytime to OCR-index new screenshots & photos offline."
+                            } else {
+                                "Grant folder access to DCIM, Pictures, or Screenshots to scan all photos automatically on-device, or use Pick Images below for single picks."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSlate,
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { folderPicker.launch(null) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (hasVerified) ClipperEmerald else ClipperIndigo,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("gallery_verify_access_button"),
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (hasVerified) "Add Photo Folder" else "Verify Photo Folder",
+                                    maxLines = 1,
+                                )
+                            }
+                            if (hasVerified) {
+                                OutlinedButton(
+                                    onClick = viewModel::rescanAllVerifiedFolders,
+                                    enabled = !state.isScanning,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.testTag("gallery_rescan_verified_button"),
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Re-Scan", maxLines = 1)
+                                }
+                            }
+                        }
+
+                        if (state.connectedFolders.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                state.connectedFolders.forEach { (uri, name) ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { viewModel.scanGalleryFolder(uri) },
+                                        label = { Text(name, maxLines = 1) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Disconnect $name",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { viewModel.disconnectGalleryFolder(uri) },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Header Card with Gallery Folder & Photo Picker OCR Triggers
             item {
                 Surface(

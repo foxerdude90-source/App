@@ -731,5 +731,76 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("bypass_auto_step_start_button"))
         composeTestRule.onNodeWithTag("bypass_auto_step_start_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("bypass_auto_step_toggle_autoscroll").assertIsDisplayed()
+
+        // Expand Custom Keyword Weights editor and verify input + add button
+        composeTestRule.onNodeWithTag("bypass_auto_step_keyword_weights_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("bypass_auto_step_keyword_input").assertExists()
+        composeTestRule.onNodeWithTag("bypass_auto_step_keyword_add_button").assertExists()
+
+        // Collapse weights editor, then expand Local Ollama Server Manager and verify controls exist
+        composeTestRule.onNodeWithTag("bypass_auto_step_keyword_weights_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("bypass_auto_step_ollama_manager_toggle").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("bypass_auto_step_ollama_start_server_button").assertExists()
+        composeTestRule.onNodeWithTag("bypass_auto_step_ollama_check_server_button").assertExists()
+        composeTestRule.onNodeWithTag("bypass_auto_step_ollama_pull_model_button").assertExists()
+    }
+
+    @Test
+    fun proLab_localAssistantFileManagerAndStorageAndPhotosVerificationCardsDisplay() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        // 1. Local Assistant: Files tab shows Device File Manager Access & Local Engine tab shows Ollama controls
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_local_assistant_button"))
+        composeTestRule.onNodeWithTag("studio_open_local_assistant_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("assistant_tab_files").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_file_manager_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("assistant_connect_folder_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("assistant_select_files_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("assistant_tab_local_ai").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_ollama_start_server_button"))
+        composeTestRule.onNodeWithTag("assistant_ollama_start_server_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_ollama_pull_model_button"))
+        composeTestRule.onNodeWithTag("assistant_ollama_pull_model_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 2. Storage Forensics: shows Storage Access Verification Card
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_storage_forensics_button"))
+        composeTestRule.onNodeWithTag("studio_open_storage_forensics_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("storage_verification_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("storage_verify_access_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 3. Gallery Memory (Photos): shows Photos & Gallery Access Verification Card
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_gallery_memory_button"))
+        composeTestRule.onNodeWithTag("studio_open_gallery_memory_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_verification_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_verify_access_button").assertIsDisplayed()
     }
 }

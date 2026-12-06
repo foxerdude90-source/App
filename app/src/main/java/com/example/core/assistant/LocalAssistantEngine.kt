@@ -3,6 +3,7 @@ package com.example.core.assistant
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -583,11 +584,47 @@ object LocalAssistantEngine {
         } ?: ByteArray(0)
         if (sizeBytes <= 0L) sizeBytes = rawBytes.size.toLong()
 
-        val rawText = if (mimeType.contains("html", ignoreCase = true) || displayName.endsWith(".html", true)) {
-            org.jsoup.Jsoup.parse(String(rawBytes, Charsets.UTF_8)).text()
-        } else {
-            String(rawBytes, Charsets.UTF_8)
-                .replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]"), " ")
+        val lowerName = displayName.lowercase(Locale.US)
+        val isLikelyBinary = mimeType.startsWith("image/") ||
+            mimeType.startsWith("video/") ||
+            mimeType.startsWith("audio/") ||
+            mimeType == "application/pdf" ||
+            mimeType == "application/zip" ||
+            lowerName.endsWith(".pdf") ||
+            lowerName.endsWith(".zip") ||
+            lowerName.endsWith(".apk") ||
+            lowerName.endsWith(".mp4") ||
+            lowerName.endsWith(".mp3") ||
+            lowerName.endsWith(".png") ||
+            lowerName.endsWith(".jpg") ||
+            lowerName.endsWith(".jpeg")
+
+        val rawText = when {
+            mimeType.contains("html", ignoreCase = true) || lowerName.endsWith(".html") || lowerName.endsWith(".htm") -> {
+                org.jsoup.Jsoup.parse(String(rawBytes, Charsets.UTF_8)).text()
+            }
+            isLikelyBinary -> {
+                val printableStrings = Regex("[\\x20-\\x7E]{6,}")
+                    .findAll(String(rawBytes, Charsets.ISO_8859_1))
+                    .map { it.value.trim() }
+                    .filter { it.any(Char::isLetter) }
+                    .distinct()
+                    .take(120)
+                    .joinToString("\n")
+                buildString {
+                    appendLine("File: $displayName ($mimeType, ${(sizeBytes / 1024L).coerceAtLeast(1)} KB)")
+                    if (printableStrings.isNotBlank()) {
+                        appendLine("Extracted metadata / readable strings:")
+                        append(printableStrings.take(4000))
+                    } else {
+                        append("Binary device file indexed by filename and metadata.")
+                    }
+                }
+            }
+            else -> {
+                String(rawBytes, Charsets.UTF_8)
+                    .replace(Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]"), " ")
+            }
         }.trim()
 
         IndexedLocalDocument(
@@ -598,6 +635,81 @@ object LocalAssistantEngine {
             extractedText = rawText,
             wordCount = tokenize(rawText).size,
         )
+    }
+
+    /**
+     * Loads all verified persisted SAF folders currently granted by the user.
+     */
+    fun listConnectedSafFolders(context: Context): List<ConnectedDeviceFolder> {
+        val persisted = runCatching { context.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
+        return persisted
+            .filter { it.isReadPermission }
+            .mapNotNull { perm ->
+                val doc = runCatching { DocumentFile.fromTreeUri(context, perm.uri) }.getOrNull()
+                if (doc != null && doc.exists() && doc.isDirectory) {
+                    ConnectedDeviceFolder(
+                        uriString = perm.uri.toString(),
+                        displayName = doc.name?.takeIf { it.isNotBlank() } ?: "Device Folder",
+                        canWrite = perm.isWritePermission,
+                    )
+                } else {
+                    null
+                }
+            }
+            .distinctBy { it.uriString }
+    }
+
+    /**
+     * Lists immediate subdirectories and files inside a user-granted SAF folder.
+     */
+    suspend fun browseSafDirectory(
+        context: Context,
+        folderUri: Uri,
+    ): List<DeviceFolderEntry> = withContext(Dispatchers.IO) {
+        val dir = runCatching {
+            DocumentFile.fromTreeUri(context, folderUri) ?: DocumentFile.fromSingleUri(context, folderUri)
+        }.getOrNull() ?: return@withContext emptyList()
+        if (!dir.exists() || !dir.isDirectory) return@withContext emptyList()
+
+        dir.listFiles()
+            .mapNotNull { child ->
+                val name = child.name ?: return@mapNotNull null
+                DeviceFolderEntry(
+                    uriString = child.uri.toString(),
+                    name = name,
+                    isDirectory = child.isDirectory,
+                    sizeBytes = if (child.isDirectory) 0L else child.length().coerceAtLeast(0L),
+                    mimeType = child.type ?: if (child.isDirectory) "vnd.android.document/directory" else "application/octet-stream",
+                    lastModifiedMs = child.lastModified(),
+                )
+            }
+            .sortedWith(compareByDescending<DeviceFolderEntry> { it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
+    }
+
+    /**
+     * Collects indexable text/code/doc files from a browsed SAF folder (non-recursive 1-level fast batch).
+     */
+    suspend fun collectIndexableFilesInFolder(
+        context: Context,
+        folderUri: Uri,
+        maxFiles: Int = 30,
+    ): List<Uri> = withContext(Dispatchers.IO) {
+        val entries = browseSafDirectory(context, folderUri)
+        val textExtensions = setOf(
+            "txt", "md", "markdown", "csv", "tsv", "json", "xml", "html", "htm", "log",
+            "kt", "java", "py", "js", "ts", "yaml", "yml", "ini", "conf", "cfg", "sql", "sh",
+        )
+        entries
+            .filter { !it.isDirectory }
+            .filter { entry ->
+                val ext = entry.name.substringAfterLast('.', "").lowercase(Locale.US)
+                entry.mimeType.startsWith("text/") ||
+                    entry.mimeType.contains("json") ||
+                    entry.mimeType.contains("xml") ||
+                    ext in textExtensions
+            }
+            .take(maxFiles)
+            .map { Uri.parse(it.uriString) }
     }
 
     /**

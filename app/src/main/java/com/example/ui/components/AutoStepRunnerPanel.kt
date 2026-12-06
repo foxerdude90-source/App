@@ -31,9 +31,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
@@ -44,15 +46,18 @@ import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -87,12 +92,14 @@ import com.example.core.automation.AutoStepDecision
 import com.example.core.automation.AutomationRunStatus
 import com.example.core.automation.AutomationStepLog
 import com.example.core.automation.DomObservation
+import com.example.core.automation.KeywordWeightRule
 import com.example.core.automation.RevealedSnippet
 import com.example.core.automation.UnlockedContentKind
 import com.example.core.automation.UnlockedContentResult
 import com.example.core.automation.WallStepKind
 import com.example.core.bypass.AdTrackerBlocklist
 import com.example.core.i18n.tr
+import com.example.core.llm.LocalOllamaClient
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
 import com.example.ui.theme.ClipperCyan
@@ -146,7 +153,18 @@ fun AutoStepRunnerPanel(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    var config by remember { mutableStateOf(AutoStepConfig()) }
+    var config by remember {
+        mutableStateOf(
+            AutoStepConfig(
+                customKeywordWeights = AutoStepCrawlerEngine.loadCustomKeywordWeights(context),
+            ),
+        )
+    }
+    var showKeywordWeightsEditor by remember { mutableStateOf(false) }
+    var newKeywordText by remember { mutableStateOf("") }
+    var newKeywordWeight by remember { mutableIntStateOf(100) }
+    var showOllamaManager by remember { mutableStateOf(false) }
+
     var status by remember { mutableStateOf(AutomationRunStatus.IDLE) }
     var liveHeadline by remember { mutableStateOf("") }
     var activePageUrl by remember { mutableStateOf("") }
@@ -435,7 +453,7 @@ fun AutoStepRunnerPanel(
             prevObs = obs
             lastObservation = obs
 
-            val decision = AutoStepCrawlerEngine.chooseNextDecision(
+            var decision = AutoStepCrawlerEngine.chooseNextDecision(
                 observation = obs,
                 originUrl = activeStartUrl,
                 stepsCompleted = stepsAutomated,
@@ -443,6 +461,51 @@ fun AutoStepRunnerPanel(
                 scrollAttemptsOnUrl = scrollAttemptsOnUrl,
                 config = config,
             )
+
+            // Optional Local Ollama AI navigator fallback when heuristic is uncertain or idle
+            val shouldConsultLocalOllama = config.useLocalOllama &&
+                obs.candidates.isNotEmpty() &&
+                (decision is AutoStepDecision.IdleWait ||
+                    (decision is AutoStepDecision.ClickCandidate && decision.score < 78))
+            if (shouldConsultLocalOllama) {
+                liveHeadline = "Asking local Ollama (${config.ollamaModel}) to locate next control..."
+                val aiDecision = LocalOllamaClient.decideCrawlerActionWithOllama(
+                    endpoint = config.ollamaEndpoint,
+                    model = config.ollamaModel,
+                    observation = obs,
+                    customWeights = config.customKeywordWeights,
+                    clickHistory = clickHistory,
+                )
+                if (aiDecision != null) {
+                    when (aiDecision.action) {
+                        "click" -> {
+                            val targetIdx = aiDecision.candidateIndex
+                            val matched = obs.candidates.firstOrNull {
+                                it.index == targetIdx && it.isVisible && !it.isDisabled &&
+                                    !it.isInAdContainer && !it.isBlockedAdHost &&
+                                    (clickHistory[it.fingerprint] ?: 0) < 2
+                            }
+                            if (matched != null) {
+                                decision = AutoStepDecision.ClickCandidate(
+                                    candidate = matched,
+                                    score = 99,
+                                    reason = "Local Ollama (${config.ollamaModel}): ${aiDecision.reason.ifBlank { matched.label }}",
+                                )
+                            }
+                        }
+                        "scroll" -> {
+                            val canScrollMore = obs.maxScrollY > 200 && obs.scrollY < (obs.maxScrollY - 120)
+                            if (canScrollMore && scrollAttemptsOnUrl < 5) {
+                                val nextY = (obs.scrollY + 750).coerceAtMost(obs.maxScrollY)
+                                decision = AutoStepDecision.ScrollToReveal(
+                                    targetScrollY = nextY,
+                                    reason = "Local Ollama (${config.ollamaModel}): ${aiDecision.reason.ifBlank { "Scroll to reveal next step" }}",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             when (decision) {
                 is AutoStepDecision.WaitForTimer -> {
@@ -660,6 +723,223 @@ fun AutoStepRunnerPanel(
                 },
                 testTag = "${testTagPrefix}_toggle_turbo",
             )
+            AutoStepToggleRow(
+                title = "Local Ollama AI Target Navigator",
+                subtitle = "Consults your local Ollama model (${config.ollamaModel}) when buttons use tricky labels",
+                checked = config.useLocalOllama,
+                onCheckedChange = { enabled ->
+                    config = config.copy(useLocalOllama = enabled)
+                    if (enabled) showOllamaManager = true
+                },
+                testTag = "${testTagPrefix}_toggle_ollama",
+            )
+
+            // Quick expandable triggers for Custom Keyword Weights & Local Ollama Manager
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { showKeywordWeightsEditor = !showKeywordWeightsEditor },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showKeywordWeightsEditor || config.customKeywordWeights.isNotEmpty()) ClipperIndigo else StudioBorder,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag("${testTagPrefix}_keyword_weights_toggle"),
+                ) {
+                    Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp), tint = ClipperIndigo)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Weights (${config.customKeywordWeights.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = InkObsidian,
+                        maxLines = 1,
+                    )
+                }
+                OutlinedButton(
+                    onClick = { showOllamaManager = !showOllamaManager },
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (showOllamaManager || config.useLocalOllama) ClipperCyan else StudioBorder,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .testTag("${testTagPrefix}_ollama_manager_toggle"),
+                ) {
+                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = ClipperCyan)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Ollama Server",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = InkObsidian,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            // Collapsible Custom Keyword Weights Editor
+            AnimatedVisibility(visible = showKeywordWeightsEditor) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = StudioSnow,
+                    border = BorderStroke(1.dp, ClipperIndigo.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Custom Click Keyword Weights",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = InkObsidian,
+                            )
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ClipperIndigo,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        val defaults = AutoStepCrawlerEngine.defaultStarterKeywordWeights()
+                                        config = config.copy(customKeywordWeights = defaults)
+                                        AutoStepCrawlerEngine.saveCustomKeywordWeights(context, defaults)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                        }
+                        Text(
+                            text = "Add exact button words from any site: positive weight (+80 / +120) forces the crawler to find & click it; negative (-150) blocks decoy ads.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = InkSlate,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = newKeywordText,
+                                onValueChange = { newKeywordText = it },
+                                label = { Text("Word or phrase (e.g. dual tap)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("${testTagPrefix}_keyword_input"),
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = newKeywordText.trim()
+                                    if (clean.isNotEmpty()) {
+                                        val updated = (config.customKeywordWeights.filterNot {
+                                            it.keyword.equals(clean, ignoreCase = true)
+                                        } + KeywordWeightRule(clean, newKeywordWeight))
+                                        config = config.copy(customKeywordWeights = updated)
+                                        AutoStepCrawlerEngine.saveCustomKeywordWeights(context, updated)
+                                        newKeywordText = ""
+                                    }
+                                },
+                                enabled = newKeywordText.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo, contentColor = StudioWhite),
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .testTag("${testTagPrefix}_keyword_add_button"),
+                            ) {
+                                Icon(Icons.Outlined.Add, contentDescription = "Add weight rule", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Weight:", style = MaterialTheme.typography.labelSmall, color = InkSlate)
+                            listOf(120 to "+120 Must Click", 80 to "+80 Boost", -150 to "-150 Block").forEach { (w, lbl) ->
+                                FilterChip(
+                                    selected = newKeywordWeight == w,
+                                    onClick = { newKeywordWeight = w },
+                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                )
+                            }
+                        }
+                        if (config.customKeywordWeights.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                config.customKeywordWeights.forEach { rule ->
+                                    val positive = rule.weight >= 0
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (positive) ClipperEmeraldSoft else ClipperRoseSoft,
+                                        border = BorderStroke(
+                                            0.75.dp,
+                                            if (positive) ClipperEmerald.copy(alpha = 0.4f) else ClipperRose.copy(alpha = 0.4f),
+                                        ),
+                                        modifier = Modifier.clickable {
+                                            val updated = config.customKeywordWeights.filterNot {
+                                                it.keyword.equals(rule.keyword, ignoreCase = true)
+                                            }
+                                            config = config.copy(customKeywordWeights = updated)
+                                            AutoStepCrawlerEngine.saveCustomKeywordWeights(context, updated)
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = "${rule.keyword} (${if (positive) "+" else ""}${rule.weight})",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontFamily = JetBrainsMono,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                ),
+                                                color = if (positive) ClipperEmerald else ClipperRose,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Outlined.Close,
+                                                contentDescription = "Remove ${rule.keyword}",
+                                                tint = if (positive) ClipperEmerald else ClipperRose,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Local Ollama Server & Model Manager Card
+            AnimatedVisibility(visible = showOllamaManager) {
+                LocalOllamaManagerCard(
+                    endpoint = config.ollamaEndpoint,
+                    selectedModel = config.ollamaModel,
+                    onEndpointChange = { ep -> config = config.copy(ollamaEndpoint = ep) },
+                    onModelSelected = { model -> config = config.copy(ollamaModel = model) },
+                    onServerStatusChanged = { st ->
+                        if (st.isOnline && !config.useLocalOllama) {
+                            config = config.copy(useLocalOllama = true)
+                        }
+                    },
+                    testTagPrefix = "${testTagPrefix}_ollama",
+                )
+            }
 
             // Primary Start / Stop / Live View Action Row
             Row(
@@ -739,6 +1019,7 @@ fun AutoStepRunnerPanel(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     TelemetryChip("Steps", "$stepsAutomated", ClipperMagenta, ClipperMagentaSoft)
+                    TelemetryChip("Controls", "${lastObservation?.candidates?.size ?: 0}", ClipperIndigo, ClipperIndigoSoft)
                     TelemetryChip("Ads Blocked", "$adsBlockedDisplay", ClipperRose, ClipperRoseSoft)
                     TelemetryChip("Overlays", "$overlaysClearedTotal", ClipperAmber, ClipperAmberSoft)
                     activeCountdownSec?.let { sec ->

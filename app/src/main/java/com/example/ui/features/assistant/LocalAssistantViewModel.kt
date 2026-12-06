@@ -1,18 +1,23 @@
 package com.example.ui.features.assistant
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.assistant.ActionApprovalStatus
 import com.example.core.assistant.AssistantActionType
 import com.example.core.assistant.AssistantMessage
 import com.example.core.assistant.AssistantNote
+import com.example.core.assistant.ConnectedDeviceFolder
+import com.example.core.assistant.DeviceFolderEntry
 import com.example.core.assistant.DocumentSummaryResult
 import com.example.core.assistant.IndexedLocalDocument
 import com.example.core.assistant.LocalAssistantEngine
 import com.example.core.assistant.LocalLlmBackend
 import com.example.core.assistant.LocalLlmConfig
+import com.example.core.llm.OllamaServerStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,6 +44,11 @@ data class LocalAssistantUiState(
         ),
     ),
     val documents: List<IndexedLocalDocument> = emptyList(),
+    val connectedFolders: List<ConnectedDeviceFolder> = emptyList(),
+    val browsingFolderUri: String? = null,
+    val browsingFolderName: String = "",
+    val folderNavStack: List<Pair<String, String>> = emptyList(),
+    val browserEntries: List<DeviceFolderEntry> = emptyList(),
     val notes: List<AssistantNote> = emptyList(),
     val selectedNoteTagFilter: String = "All",
     val activeSummary: DocumentSummaryResult? = null,
@@ -57,7 +67,14 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
             val ctx = getApplication<Application>()
             val notes = LocalAssistantEngine.loadNotes(ctx)
             val docs = LocalAssistantEngine.loadDocuments(ctx)
-            _uiState.update { it.copy(notes = notes, documents = docs) }
+            val folders = LocalAssistantEngine.listConnectedSafFolders(ctx)
+            _uiState.update {
+                it.copy(
+                    notes = notes,
+                    documents = docs,
+                    connectedFolders = folders,
+                )
+            }
         }
     }
 
@@ -220,6 +237,119 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun connectDeviceFolder(treeUri: Uri) {
+        val ctx = getApplication<Application>()
+        runCatching {
+            ctx.contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }.onFailure {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val folderName = runCatching { DocumentFile.fromTreeUri(ctx, treeUri)?.name }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: "Device Folder"
+
+        viewModelScope.launch {
+            val refreshed = withContext(Dispatchers.IO) { LocalAssistantEngine.listConnectedSafFolders(ctx) }
+            val merged = (refreshed + ConnectedDeviceFolder(treeUri.toString(), folderName)).distinctBy { it.uriString }
+            _uiState.update {
+                it.copy(
+                    connectedFolders = merged,
+                    folderNavStack = emptyList(),
+                    statusBanner = "Connected device folder \"$folderName\" — browse & fetch files below.",
+                )
+            }
+            openFolderInBrowser(treeUri.toString(), folderName, pushToStack = false)
+        }
+    }
+
+    fun openFolderInBrowser(uriString: String, folderName: String, pushToStack: Boolean = true) {
+        viewModelScope.launch {
+            val prevUri = _uiState.value.browsingFolderUri
+            val prevName = _uiState.value.browsingFolderName
+            _uiState.update { it.copy(isBusy = true) }
+            val entries = LocalAssistantEngine.browseSafDirectory(getApplication(), Uri.parse(uriString))
+            _uiState.update { state ->
+                val nextStack = if (pushToStack && prevUri != null && prevUri != uriString) {
+                    state.folderNavStack + (prevUri to prevName)
+                } else {
+                    state.folderNavStack
+                }
+                state.copy(
+                    isBusy = false,
+                    browsingFolderUri = uriString,
+                    browsingFolderName = folderName,
+                    folderNavStack = nextStack,
+                    browserEntries = entries,
+                )
+            }
+        }
+    }
+
+    fun navigateBrowserUp() {
+        val stack = _uiState.value.folderNavStack
+        if (stack.isEmpty()) {
+            _uiState.update {
+                it.copy(browsingFolderUri = null, browsingFolderName = "", browserEntries = emptyList())
+            }
+            return
+        }
+        val (parentUri, parentName) = stack.last()
+        _uiState.update { it.copy(folderNavStack = stack.dropLast(1)) }
+        openFolderInBrowser(parentUri, parentName, pushToStack = false)
+    }
+
+    fun fetchFileFromBrowser(entry: DeviceFolderEntry) {
+        if (entry.isDirectory) {
+            openFolderInBrowser(entry.uriString, entry.name, pushToStack = true)
+            return
+        }
+        importLocalDocuments(listOf(Uri.parse(entry.uriString)))
+    }
+
+    fun indexAllFilesInCurrentFolder() {
+        val activeUri = _uiState.value.browsingFolderUri ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusBanner = "Scanning text/doc files inside ${_uiState.value.browsingFolderName}...") }
+            val uris = LocalAssistantEngine.collectIndexableFilesInFolder(getApplication(), Uri.parse(activeUri), maxFiles = 30)
+            if (uris.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        statusBanner = "No text/code/doc files found in ${_uiState.value.browsingFolderName}. Tap any individual file to fetch it.",
+                    )
+                }
+            } else {
+                importLocalDocuments(uris)
+            }
+        }
+    }
+
+    fun disconnectDeviceFolder(uriString: String) {
+        val ctx = getApplication<Application>()
+        runCatching {
+            ctx.contentResolver.releasePersistableUriPermission(
+                Uri.parse(uriString),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        _uiState.update { state ->
+            val remaining = state.connectedFolders.filterNot { it.uriString == uriString }
+            val clearedBrowser = state.browsingFolderUri == uriString
+            state.copy(
+                connectedFolders = remaining,
+                browsingFolderUri = if (clearedBrowser) null else state.browsingFolderUri,
+                browsingFolderName = if (clearedBrowser) "" else state.browsingFolderName,
+                browserEntries = if (clearedBrowser) emptyList() else state.browserEntries,
+                folderNavStack = if (clearedBrowser) emptyList() else state.folderNavStack,
+                statusBanner = "Disconnected device folder access.",
+            )
+        }
+    }
+
     fun summarizeSelectedDocument(doc: IndexedLocalDocument) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.Default) {
@@ -321,6 +451,23 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
                     ),
                 )
             }
+        }
+    }
+
+    fun applyOllamaServerStatus(status: OllamaServerStatus) {
+        val modelNames = status.models.map { it.name }
+        _uiState.update { state ->
+            val merged = if (modelNames.isNotEmpty()) modelNames else state.llmConfig.discoveredModels
+            state.copy(
+                llmConfig = state.llmConfig.copy(
+                    backend = if (status.isOnline) LocalLlmBackend.OLLAMA_LOCAL else state.llmConfig.backend,
+                    endpointUrl = status.endpoint.ifBlank { state.llmConfig.endpointUrl },
+                    isReachable = status.isOnline,
+                    discoveredModels = merged,
+                    selectedModel = modelNames.firstOrNull() ?: state.llmConfig.selectedModel,
+                    statusDetail = status.message,
+                ),
+            )
         }
     }
 }

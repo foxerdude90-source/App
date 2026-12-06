@@ -21,12 +21,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,14 +62,16 @@ import com.example.core.storage.ScannedFileEntry
 import com.example.core.storage.StorageCategory
 import com.example.core.storage.StorageTrendSnapshot
 import com.example.core.storage.formatByteSize
+import com.example.ui.theme.ClipperAmber
+import com.example.ui.theme.ClipperAmberSoft
+import com.example.ui.theme.ClipperEmerald
+import com.example.ui.theme.ClipperEmeraldSoft
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
+import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.InkMuted
 import com.example.ui.theme.InkObsidian
 import com.example.ui.theme.InkSlate
-import com.example.ui.theme.ClipperAmber
-import com.example.ui.theme.ClipperEmerald
-import com.example.ui.theme.ClipperRose
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioSnow
 import com.example.ui.theme.StudioWhite
@@ -95,6 +101,125 @@ fun StorageForensicsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Storage Access Verification Card
+            item {
+                val hasVerifiedFolders = state.connectedFolders.isNotEmpty()
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = StudioWhite,
+                    border = BorderStroke(
+                        1.dp,
+                        if (hasVerifiedFolders) ClipperEmerald.copy(alpha = 0.5f) else ClipperAmber.copy(alpha = 0.55f),
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("storage_verification_card"),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = if (hasVerifiedFolders) ClipperEmerald else ClipperAmber,
+                                )
+                                Text(
+                                    text = "Storage Access Verification",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkObsidian,
+                                )
+                            }
+                            Surface(
+                                color = if (hasVerifiedFolders) ClipperEmeraldSoft else ClipperAmberSoft,
+                                shape = RoundedCornerShape(999.dp),
+                            ) {
+                                Text(
+                                    text = if (hasVerifiedFolders) "VERIFIED (${state.connectedFolders.size})" else "VERIFY ACCESS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (hasVerifiedFolders) ClipperEmerald else ClipperAmber,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = if (hasVerifiedFolders) {
+                                "Persisted folder access verified across restarts (${if (state.hasWriteVerified) "Read & Safe Cleanup" else "Read-only"}). Tap Grant Folder to add Downloads, DCIM, or Documents."
+                            } else {
+                                "Currently scanning Clipper app storage only. Grant access to Downloads, DCIM, or Documents so Storage Forensics can detect large files, duplicates, and old unused media across your device."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSlate,
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = { folderPicker.launch(null) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (hasVerifiedFolders) ClipperEmerald else ClipperIndigo,
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("storage_verify_access_button"),
+                            ) {
+                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (hasVerifiedFolders) "Add Verified Folder" else "Verify & Grant Folder",
+                                    maxLines = 1,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.refreshPersistedPermissions(triggerScan = true) },
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Re-verify permissions", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Re-Verify", maxLines = 1)
+                            }
+                        }
+
+                        if (state.connectedFolders.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                state.connectedFolders.forEach { (uri, name) ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { viewModel.runFullScan() },
+                                        label = { Text(name, maxLines = 1) },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Revoke $name",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { viewModel.disconnectFolder(uri) },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Volume Overview & Action Controls
             item {
                 Surface(

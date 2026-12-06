@@ -245,4 +245,61 @@ class AutoStepCrawlerUnitTests {
         assertTrue(AutoStepCrawlerJs.buildClickCandidateJs(-5).contains("data-clipper-idx=\"0\""))
         assertTrue(AutoStepCrawlerJs.buildScrollJs(999_999).contains("200000"))
     }
+
+    @Test
+    fun scoreCandidate_appliesCustomKeywordWeightsBoostAndNegativeBlocks() {
+        val pageUrl = "https://customwall.example/step1"
+        val customBtn = DomCandidateAction(
+            index = 0,
+            fingerprint = "div|x|lanjut step|",
+            tag = "div",
+            label = "Lanjut Step",
+            href = "",
+            rectArea = 8000,
+        )
+        val decoyContinue = DomCandidateAction(
+            index = 1,
+            fingerprint = "a|y|sponsored continue|https://customwall.example/next",
+            tag = "a",
+            label = "Sponsored Continue",
+            href = "https://customwall.example/next",
+            rectArea = 9000,
+        )
+        val rules = listOf(
+            com.example.core.automation.KeywordWeightRule("lanjut step", 120),
+            com.example.core.automation.KeywordWeightRule("sponsored continue", -150),
+        )
+
+        val boosted = AutoStepCrawlerEngine.scoreCandidate(customBtn, pageUrl, emptyMap(), customWeights = rules)
+        val blocked = AutoStepCrawlerEngine.scoreCandidate(decoyContinue, pageUrl, emptyMap(), customWeights = rules)
+        assertTrue("Expected positive custom weight to boost custom button above 120, got $boosted", boosted >= 120)
+        assertEquals(Int.MIN_VALUE, blocked)
+    }
+
+    @Test
+    fun localOllamaClient_enforcesLocalEndpointsAndParsesTagsAndCrawlerDecisions() {
+        assertTrue(com.example.core.llm.LocalOllamaClient.isAllowedLocalEndpoint("http://127.0.0.1:11434"))
+        assertTrue(com.example.core.llm.LocalOllamaClient.isAllowedLocalEndpoint("http://localhost:11434"))
+        assertTrue(com.example.core.llm.LocalOllamaClient.isAllowedLocalEndpoint("http://192.168.1.42:11434"))
+        assertFalse(com.example.core.llm.LocalOllamaClient.isAllowedLocalEndpoint("https://api.evil.com"))
+        assertFalse(com.example.core.llm.LocalOllamaClient.isAllowedLocalEndpoint("file:///etc/passwd"))
+
+        val models = com.example.core.llm.LocalOllamaClient.parseTagsModels(
+            """{"models":[{"name":"qwen2.5:0.5b","size":397000000},{"name":"llama3.2:1b","size":1300000000}]}""",
+        )
+        assertEquals(2, models.size)
+        assertEquals("qwen2.5:0.5b", models[0].name)
+
+        val decision = com.example.core.llm.LocalOllamaClient.parseOllamaCrawlerDecision(
+            """```json
+                {"action":"click","candidateIndex":4,"reason":"Dual tap unlock button"}
+            ```""".trimIndent(),
+        )
+        assertNotNull(decision)
+        assertEquals("click", decision!!.action)
+        assertEquals(4, decision.candidateIndex)
+        assertEquals("Dual tap unlock button", decision.reason)
+
+        assertNull(com.example.core.llm.LocalOllamaClient.parseOllamaCrawlerDecision("""{"action":"exec_shell"}"""))
+    }
 }

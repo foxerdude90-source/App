@@ -47,6 +47,21 @@ data class IndexedLocalDocument(
     val addedAtMs: Long = System.currentTimeMillis(),
 )
 
+data class ConnectedDeviceFolder(
+    val uriString: String,
+    val displayName: String,
+    val canWrite: Boolean = false,
+)
+
+data class DeviceFolderEntry(
+    val uriString: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val mimeType: String,
+    val lastModifiedMs: Long,
+)
+
 data class DocumentSummaryResult(
     val documentName: String,
     val bulletPoints: List<String>,

@@ -190,15 +190,37 @@ object AutoStepCrawlerJs {
                   }
                 }
 
-                // 4. Scan clickable progression / download candidates
+                // 4. Scan clickable progression / download candidates (standard controls + cursor:pointer div/span/label buttons)
                 var candidates = [];
                 var downloads = [];
+                var seenEls = [];
                 var dlExtRx = /\.(mp4|mkv|webm|mp3|flac|wav|zip|rar|7z|apk|xapk|pdf|epub|cbz|cbr|glb|obj|fbx|stl|exe|dmg|iso|lua|txt)(\?|$)/i;
-                var nodes = document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"], [onclick]');
+                var btnClsRx = /(btn|button|cta|continue|verify|next|unlock|get-link|getlink|download|skip|step|proceed|submit)/i;
+                var primaryNodes = document.querySelectorAll('a, button, input[type="submit"], input[type="button"], input[type="checkbox"], [role="button"], [onclick]');
+                var extraNodes = document.querySelectorAll('div, span, label, p, li, h3, h4');
+                var allNodes = [];
+                for (var pi = 0; pi < Math.min(primaryNodes.length, 140); pi++) allNodes.push({ el: primaryNodes[pi], primary: true });
+                for (var ei = 0; ei < Math.min(extraNodes.length, 260); ei++) {
+                  var eel = extraNodes[ei];
+                  if (!eel || !eel.getBoundingClientRect) continue;
+                  var ecs = window.getComputedStyle(eel);
+                  if (!ecs || ecs.display === 'none' || ecs.visibility === 'hidden') continue;
+                  var clsText = ((eel.id || '') + ' ' + (typeof eel.className === 'string' ? eel.className : ''));
+                  var isPointer = ecs.cursor === 'pointer' || btnClsRx.test(clsText);
+                  if (!isPointer) continue;
+                  var er = eel.getBoundingClientRect();
+                  if (er.width < 28 || er.height < 18 || er.height > 150 || er.width > vw * 0.98) continue;
+                  var etxt = (eel.innerText || '').replace(/\s+/g, ' ').trim();
+                  if (etxt.length >= 2 && etxt.length <= 75) {
+                    allNodes.push({ el: eel, primary: false });
+                  }
+                }
                 var candIdx = 0;
-                for (var n = 0; n < Math.min(nodes.length, 160); n++) {
-                  var el = nodes[n];
-                  if (!el || !el.getBoundingClientRect) continue;
+                for (var n = 0; n < Math.min(allNodes.length, 220); n++) {
+                  var entry = allNodes[n];
+                  var el = entry.el;
+                  if (!el || !el.getBoundingClientRect || seenEls.indexOf(el) !== -1) continue;
+                  seenEls.push(el);
                   var rect = el.getBoundingClientRect();
                   var cs = window.getComputedStyle(el);
                   var visible = !!(cs && cs.display !== 'none' && cs.visibility !== 'hidden' && parseFloat(cs.opacity || '1') > 0.08 && rect.width > 12 && rect.height > 12);
@@ -214,10 +236,14 @@ object AutoStepCrawlerJs {
 
                   var label = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\s+/g, ' ').trim().slice(0, 100);
                   var tag = (el.tagName || '').toLowerCase();
+                  if (tag === 'input' && (el.type || '').toLowerCase() === 'checkbox' && !label) {
+                    var parentLabel = el.closest('label') || el.parentElement;
+                    if (parentLabel) label = (parentLabel.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+                  }
                   var idStr = (el.id || '').slice(0, 48);
                   var clsStr = (typeof el.className === 'string' ? el.className : '').slice(0, 80);
                   var disabled = !!el.disabled || el.getAttribute('aria-disabled') === 'true' || clsStr.toLowerCase().indexOf('disabled') !== -1;
-                  var isSubmit = (tag === 'input' && (el.type || '').toLowerCase() === 'submit') || (tag === 'button' && ((el.type || '').toLowerCase() === 'submit' || !!el.closest('form')));
+                  var isSubmit = (tag === 'input' && ((el.type || '').toLowerCase() === 'submit' || (el.type || '').toLowerCase() === 'checkbox')) || (tag === 'button' && ((el.type || '').toLowerCase() === 'submit' || !!el.closest('form')));
 
                   var inAd = false;
                   var parent = el;
@@ -253,7 +279,7 @@ object AutoStepCrawlerJs {
                     vy: Math.round(rect.top)
                   });
                   candIdx++;
-                  if (candidates.length >= 60) break;
+                  if (candidates.length >= 75) break;
                 }
 
                 // 5. Extract unlocked codes, keys, scripts, or readonly paste textareas
@@ -314,6 +340,10 @@ object AutoStepCrawlerJs {
                 var el = document.querySelector('[data-clipper-idx="$safeIdx"]');
                 if (!el) return 'not_found';
                 el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                try {
+                  el.style.outline = '3px solid #E11D48';
+                  el.style.outlineOffset = '2px';
+                } catch (e) {}
                 try { el.focus(); } catch (e) {}
                 var opts = { bubbles: true, cancelable: true, view: window };
                 try { el.dispatchEvent(new PointerEvent('pointerdown', opts)); } catch (e) {}

@@ -20,6 +20,7 @@
         android:maxSdkVersion="28" />
 
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

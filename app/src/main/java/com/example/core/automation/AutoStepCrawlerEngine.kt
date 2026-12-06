@@ -1,6 +1,8 @@
 package com.example.core.automation
 
+import android.content.Context
 import com.example.core.bypass.AdTrackerBlocklist
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.util.Locale
@@ -190,15 +192,17 @@ object AutoStepCrawlerEngine {
     /**
      * Scores a clickable DOM element for how likely it is to be the REAL step-progression or
      * final-unlock button, while aggressively penalizing/rejecting ad decoys and honeypots.
+     * Supports user-defined custom keyword weights (positive = boost/target, negative = avoid/block).
      */
     fun scoreCandidate(
         candidate: DomCandidateAction,
         currentUrl: String,
         clickHistory: Map<String, Int>,
+        customWeights: List<KeywordWeightRule> = emptyList(),
     ): Int {
         if (!candidate.isVisible || candidate.isDisabled) return Int.MIN_VALUE
         if (candidate.isInAdContainer || candidate.isBlockedAdHost) return Int.MIN_VALUE
-        if (candidate.rectArea in 1..280) return Int.MIN_VALUE // Tiny 1x1 or hidden honeypot pixel
+        if (candidate.rectArea in 1..220) return Int.MIN_VALUE // Tiny 1x1 or hidden honeypot pixel
 
         val priorClicks = clickHistory[candidate.fingerprint] ?: 0
         if (priorClicks >= 2) return Int.MIN_VALUE
@@ -206,6 +210,7 @@ object AutoStepCrawlerEngine {
         val label = candidate.label.trim().lowercase(Locale.US)
         val idClass = "${candidate.elementId} ${candidate.className}".lowercase(Locale.US)
         val href = candidate.href.trim()
+        val combinedMeta = "$label $idClass ${href.lowercase(Locale.US)}"
 
         if (href.startsWith("javascript:void", ignoreCase = true) && label.isBlank()) {
             return Int.MIN_VALUE
@@ -216,8 +221,22 @@ object AutoStepCrawlerEngine {
         if (label.isBlank() && !candidate.isFormSubmit) return Int.MIN_VALUE
         if (label.length > 90) return Int.MIN_VALUE // Whole paragraph, not a button CTA
 
+        // Evaluate user-defined custom keyword weights first so explicit user overrides work reliably
+        var customWeightDelta = 0
+        var hasPositiveCustomMatch = false
+        for (rule in customWeights) {
+            val kw = rule.keyword.trim().lowercase(Locale.US)
+            if (kw.isBlank()) continue
+            if (label.contains(kw) || combinedMeta.contains(kw)) {
+                customWeightDelta += rule.weight
+                if (rule.weight > 0) hasPositiveCustomMatch = true
+                if (rule.weight <= -100) return Int.MIN_VALUE // Explicit user block word
+            }
+        }
+
         // Reject obvious non-progression navigation / spam / cookie / ad-banner labels
-        if (decoyOrNavigationPhrases.any { label.contains(it) }) {
+        // (unless the user explicitly added a positive custom keyword weight matching it)
+        if (!hasPositiveCustomMatch && decoyOrNavigationPhrases.any { label.contains(it) }) {
             return Int.MIN_VALUE
         }
 
@@ -231,7 +250,7 @@ object AutoStepCrawlerEngine {
             return Int.MIN_VALUE
         }
 
-        var score = 0
+        var score = customWeightDelta
 
         val matchedTier1 = tier1UnlockPhrases.firstOrNull { label.contains(it) }
         val matchedTier2 = tier2ProgressionPhrases.firstOrNull { label.contains(it) }
@@ -240,8 +259,8 @@ object AutoStepCrawlerEngine {
         score += when {
             matchedTier1 != null -> 95
             matchedTier2 != null -> 75
-            matchedTier3 != null -> 45
-            candidate.isFormSubmit -> 55
+            matchedTier3 != null -> 48
+            candidate.isFormSubmit -> 58
             else -> 0
         }
 
@@ -254,9 +273,11 @@ object AutoStepCrawlerEngine {
             idClass.contains("btn-next") ||
             idClass.contains("next-step") ||
             idClass.contains("submit-btn") ||
-            idClass.contains("download-btn")
+            idClass.contains("download-btn") ||
+            idClass.contains("btn-primary") ||
+            idClass.contains("btn-success")
         ) {
-            score += 22
+            score += 24
         }
 
         if (candidate.isFormSubmit) {
@@ -265,6 +286,11 @@ object AutoStepCrawlerEngine {
 
         val tagLower = candidate.tag.lowercase(Locale.US)
         if (tagLower == "button" || tagLower == "input") {
+            score += 14
+        }
+
+        // Prominent in-viewport button size boost (helps catch modern styled CTA buttons)
+        if (candidate.rectArea in 3000..120000 && candidate.viewportY in 40..820 && score > 0) {
             score += 12
         }
 
@@ -278,7 +304,7 @@ object AutoStepCrawlerEngine {
                 hrefHost.isNotBlank() && hrefHost == currentHost -> score += 16
                 candidate.isExternalHost -> {
                     // External links that only say generic "Download" or "Continue" are frequently ad decoys
-                    if (matchedTier1 == null && !isKnownDestinationFileHost(href) && !isDirectDownloadUrl(href)) {
+                    if (!hasPositiveCustomMatch && matchedTier1 == null && !isKnownDestinationFileHost(href) && !isDirectDownloadUrl(href)) {
                         score -= 42
                     }
                 }
@@ -368,10 +394,10 @@ object AutoStepCrawlerEngine {
             }
             .distinct()
 
-        // Evaluate best clickable button on the page
+        // Evaluate best clickable button on the page (incorporating user's custom keyword weights)
         val scoredCandidates = observation.candidates
-            .map { it to scoreCandidate(it, observation.currentUrl, clickHistory) }
-            .filter { it.second >= 40 }
+            .map { it to scoreCandidate(it, observation.currentUrl, clickHistory, config.customKeywordWeights) }
+            .filter { it.second >= 32 }
             .sortedByDescending { it.second }
         val topCandidate = scoredCandidates.firstOrNull()
 
@@ -634,4 +660,42 @@ object AutoStepCrawlerEngine {
             )
         }.getOrNull()
     }
+
+    private const val PREFS_NAME = "clipper_autostep_prefs"
+    private const val KEY_CUSTOM_WEIGHTS = "custom_keyword_weights_json"
+
+    fun loadCustomKeywordWeights(context: Context): List<KeywordWeightRule> {
+        val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_CUSTOM_WEIGHTS, null) ?: return defaultStarterKeywordWeights()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val kw = o.optString("k").trim()
+                    val w = o.optInt("w", 0)
+                    if (kw.isNotBlank() && w != 0) add(KeywordWeightRule(kw, w))
+                }
+            }
+        }.getOrElse { defaultStarterKeywordWeights() }
+    }
+
+    fun saveCustomKeywordWeights(context: Context, rules: List<KeywordWeightRule>) {
+        val arr = JSONArray()
+        rules.forEach { r ->
+            arr.put(JSONObject().put("k", r.keyword.trim()).put("w", r.weight))
+        }
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CUSTOM_WEIGHTS, arr.toString())
+            .apply()
+    }
+
+    fun defaultStarterKeywordWeights(): List<KeywordWeightRule> = listOf(
+        KeywordWeightRule("get link", 110),
+        KeywordWeightRule("dual tap", 95),
+        KeywordWeightRule("verify", 85),
+        KeywordWeightRule("continue", 80),
+        KeywordWeightRule("install app", -150),
+    )
 }
