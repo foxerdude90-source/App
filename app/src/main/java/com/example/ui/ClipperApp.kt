@@ -60,6 +60,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,6 +83,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
 import com.example.core.ads.AdMobManager
+import com.example.core.deeplink.AppLinkPayload
 import com.example.core.i18n.AppLocalization
 import com.example.core.i18n.AppStrings
 import com.example.core.i18n.LocalAppLanguage
@@ -212,6 +214,8 @@ fun ClipperApp(
     pdfStudioViewModel: PdfStudioViewModel = viewModel(),
     personalVaultViewModel: PersonalVaultViewModel = viewModel(),
     fileWorkspaceViewModel: FileWorkspaceViewModel = viewModel(),
+    incomingDeepLink: AppLinkPayload? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val startupState by startupViewModel.uiState.collectAsStateWithLifecycle()
@@ -280,6 +284,8 @@ fun ClipperApp(
                             pdfStudioViewModel = pdfStudioViewModel,
                             personalVaultViewModel = personalVaultViewModel,
                             fileWorkspaceViewModel = fileWorkspaceViewModel,
+                            incomingDeepLink = incomingDeepLink,
+                            onDeepLinkConsumed = onDeepLinkConsumed,
                         )
                     }
                 }
@@ -450,11 +456,23 @@ private fun ClipperMainWorkspace(
     pdfStudioViewModel: PdfStudioViewModel,
     personalVaultViewModel: PersonalVaultViewModel,
     fileWorkspaceViewModel: FileWorkspaceViewModel,
+    incomingDeepLink: AppLinkPayload? = null,
+    onDeepLinkConsumed: () -> Unit = {},
 ) {
     val strings = LocalAppStrings.current
     var activeTab by rememberSaveable { mutableStateOf(ClipperTab.FETCH) }
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
     val isFullScreenMaps = activeTab == ClipperTab.STUDIO && studioState.activeTool == StudioToolId.MAPS
+
+    LaunchedEffect(incomingDeepLink) {
+        val payload = incomingDeepLink ?: return@LaunchedEffect
+        studioViewModel.openTool(null)
+        activeTab = ClipperTab.FETCH
+        payload.prefillUrl?.let { safeUrl ->
+            fetchViewModel.onUrlChanged(safeUrl)
+        }
+        onDeepLinkConsumed()
+    }
 
     if (isFullScreenMaps) {
         BackHandler {

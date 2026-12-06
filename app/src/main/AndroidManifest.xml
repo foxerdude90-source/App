@@ -72,11 +72,36 @@
             android:exported="true"
             android:hardwareAccelerated="true"
             android:label="@string/app_name"
+            android:launchMode="singleTask"
             android:theme="@style/Theme.MyApplication"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <!-- Verified Android App Links for videodownloader.docscraftpro.online -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="videodownloader.docscraftpro.online" />
+                <data
+                    android:scheme="http"
+                    android:host="videodownloader.docscraftpro.online" />
+            </intent-filter>
+
+            <!-- Custom scheme fallback for Chrome intent:// handoffs -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="clipper"
+                    android:host="open" />
+                <data android:scheme="clipper" />
             </intent-filter>
         </activity>
     </application>
