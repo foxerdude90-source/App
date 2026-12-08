@@ -6,14 +6,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 
 /**
- * Centralized Android runtime permission & storage access helper across API 26–35+.
- * Supports automatic Gallery Photos (READ_MEDIA_IMAGES), Media/Audio/Video, legacy
- * READ_EXTERNAL_STORAGE (API <= 32), and All Files Access (API 30+) for full storage forensics.
+ * Crash-safe Android runtime media permission helper across API 24–36.
+ * Uses standard scoped media permissions (READ_MEDIA_IMAGES / VIDEO / AUDIO on API 33+,
+ * READ_EXTERNAL_STORAGE on API <= 32) without risky MANAGE_EXTERNAL_STORAGE Settings jumps.
  */
 object DevicePermissionsHelper {
 
@@ -35,32 +34,30 @@ object DevicePermissionsHelper {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
 
-    fun hasFullPhotoReadPermission(context: Context): Boolean {
-        if (hasAllFilesAccess()) return true
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun hasFullPhotoReadPermission(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
                 PackageManager.PERMISSION_GRANTED
         } else {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
                 PackageManager.PERMISSION_GRANTED
         }
-    }
+    }.getOrDefault(false)
 
-    fun hasAnyPhotoReadPermission(context: Context): Boolean {
-        if (hasFullPhotoReadPermission(context)) return true
+    fun hasAnyPhotoReadPermission(context: Context): Boolean = runCatching {
+        if (hasFullPhotoReadPermission(context)) return@runCatching true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
                 PackageManager.PERMISSION_GRANTED
             ) {
-                return true
+                return@runCatching true
             }
         }
-        return false
-    }
+        false
+    }.getOrDefault(false)
 
-    fun hasMediaReadPermission(context: Context): Boolean {
-        if (hasAllFilesAccess()) return true
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    fun hasMediaReadPermission(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) ==
                 PackageManager.PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) ==
@@ -71,38 +68,17 @@ object DevicePermissionsHelper {
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
                 PackageManager.PERMISSION_GRANTED
         }
-    }
+    }.getOrDefault(false)
 
-    fun hasAllFilesAccess(): Boolean =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
-        } else {
-            false
-        }
+    fun hasAllFilesAccess(): Boolean = false
 
-    fun supportsAllFilesAccessSettings(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+    fun supportsAllFilesAccessSettings(): Boolean = false
 
-    fun createAllFilesAccessIntent(context: Context): Intent {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val appIntent = Intent(
-                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                Uri.parse("package:${context.packageName}"),
-            )
-            if (appIntent.resolveActivity(context.packageManager) != null) {
-                return appIntent
-            }
-            return Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-        }
-        return Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.parse("package:${context.packageName}"),
-        )
-    }
+    fun createAllFilesAccessIntent(context: Context): Intent = createAppDetailsIntent(context)
 
     fun createAppDetailsIntent(context: Context): Intent =
         Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}"),
-        )
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 }

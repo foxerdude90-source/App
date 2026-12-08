@@ -10,6 +10,11 @@
     <!-- Runtime permission requested only when user taps Voice Dictation in Captions -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Runtime camera permission requested only when user opens Live Camera QR/Barcode Scanner -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
     <!-- Foreground runtime location permissions requested when user enables Live Location in Maps -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -23,10 +28,7 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
-    <!-- Optional full storage forensics & device file access on Android 11+ (user-granted in Settings) -->
-    <uses-permission
-        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
-        tools:ignore="ScopedStorage" />
+    <!-- Scoped storage media access via standard runtime media permissions & Photo Picker -->
 
     <!-- Legacy MediaStore write permission restricted to Android 9 (API 28) and below -->
     <uses-permission

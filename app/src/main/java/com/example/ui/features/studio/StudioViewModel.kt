@@ -39,13 +39,10 @@ enum class StudioToolId(
     val subtitle: String,
     val tag: String,
 ) {
-    LOCAL_ASSISTANT("Local Personal Assistant", "Private offline file search, TF-IDF summaries, notes, math & user-approved actions", "studio_tool_local_assistant"),
+    LOCAL_ASSISTANT("Local AI Assistant (ONNX)", "Download real on-device ONNX models, tap Activate & automate Downloader, Unshortener & Web Fetcher", "studio_tool_local_assistant"),
     GALLERY_MEMORY("Screenshot & Gallery Memory", "On-device ML Kit OCR searchable database for receipts, addresses, products, chats & dates", "studio_tool_gallery_memory"),
     NOTIFICATION_INBOX("Notification Inbox & History", "Search old alerts, group by person or app, custom rules, bookmarks & ignored reminders", "studio_tool_notification_inbox"),
-    STORAGE_FORENSICS("Forensic Storage Investigator", "Find large/hidden files, SHA-256 duplicates, old unused files, trends & safe cleanup", "studio_tool_storage_forensics"),
     PDF_STUDIO("Offline Document & PDF Studio", "Merge, split, compress, reorder, rotate, extract images, annotate, sign & scan to PDF", "studio_tool_pdf_studio"),
-    PERSONAL_VAULT("Encrypted Personal Vault", "AES-256-GCM offline vault for notes, private files, IDs, warranties, receipts & passwords", "studio_tool_personal_vault"),
-    FILE_WORKSPACE("Intelligent File Workspace", "Unified Downloads, APKs, PDFs, Media & Archives with bulk rename, duplicates & metadata", "studio_tool_file_workspace"),
     LINK_BYPASS("Link Unshortener & Bypass", "Headless Chromium JS bypass, ad-tracker blocker, XHR/Fetch sniffer, Base64 & redirect tracer", "studio_tool_link_bypass"),
     SEO_TRENDS("SEO & Trends Finder", "Live Google Trends, multi-engine keywords, opportunity scores & URL audit", "studio_tool_seo_trends"),
     COMIC_SCRAPER("Comic / Manhwa Bot", "Reverse-sorted chapter crawler, smart pauses, resume log & zero-gap reader", "studio_tool_comic_scraper"),
@@ -68,10 +65,9 @@ enum class StudioToolId(
     FORENSICS("Forensic & Privacy", "Codec/GOP inspector & GPS metadata strip", "studio_tool_forensics"),
     COMPRESSOR("Precision Compressor", "Hardware H.264/HEVC & image optimizer", "studio_tool_compressor"),
     CAPTIONS_STUDIO("Caption Studio", "10 offline fonts, Whisper/VAD voice sync & video burn-in", "studio_tool_captions"),
-    VIDEO_BG_REMOVER("Video BG Remover (BEN3)", "BEN3/MODNet ONNX temporal video matting, green screen & CLI exporter", "studio_tool_video_bg_remover"),
+    VIDEO_BG_REMOVER("Video BG Remover (BEN3)", "BEN3/MODNet ONNX temporal video matting, green screen & custom backdrops", "studio_tool_video_bg_remover"),
     AUDIO_STEM_DENOISE("Demucs & DeepFilterNet", "4-stem audio separation (Vocals/Drums/Bass/Other) & real-time voice denoiser", "studio_tool_audio_stem_denoise"),
-    JSON_LAB("JSON Lab (jq / gron / repair)", "simdjson/orjson scanner, jq pipe filters, gron flatten & LLM JSON repair", "studio_tool_json_lab"),
-    WORKFLOW_ENGINE("Temporal & Firecrawl", "Web-to-Markdown scraper & crash-safe durable checkpointed workflows", "studio_tool_workflow_engine"),
+    SCANNER_STUDIO("QR & Barcode Scanner Studio", "Convert any link, text, Wi-Fi, contact or code into real scannable QR/Barcodes + live camera scanner", "studio_tool_scanner_studio"),
 }
 
 data class StudioUiState(

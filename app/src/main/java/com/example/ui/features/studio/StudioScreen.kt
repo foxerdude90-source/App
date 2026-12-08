@@ -64,6 +64,7 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.DataObject
 import androidx.compose.material.icons.outlined.Equalizer
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.Button
@@ -123,24 +124,16 @@ import com.example.ui.features.pdfstudio.PdfStudioScreen
 import com.example.ui.features.pdfstudio.PdfStudioViewModel
 import com.example.ui.features.seo.SeoTrendsScreen
 import com.example.ui.features.seo.SeoTrendsViewModel
-import com.example.ui.features.storage.StorageForensicsScreen
-import com.example.ui.features.storage.StorageForensicsViewModel
-import com.example.ui.features.vault.PersonalVaultScreen
-import com.example.ui.features.vault.PersonalVaultViewModel
 import com.example.ui.features.velocity.VelocityScreen
 import com.example.ui.features.velocity.VelocityViewModel
 import com.example.ui.features.audio.AudioStemDenoiseScreen
 import com.example.ui.features.audio.AudioStemDenoiseViewModel
-import com.example.ui.features.jsonlab.JsonLabScreen
-import com.example.ui.features.jsonlab.JsonLabViewModel
 import com.example.ui.features.videobg.VideoBgRemoverScreen
 import com.example.ui.features.videobg.VideoBgRemoverViewModel
 import com.example.ui.features.webfetch.WebFetcherScreen
 import com.example.ui.features.webfetch.WebFetcherViewModel
-import com.example.ui.features.workflow.WorkflowEngineScreen
-import com.example.ui.features.workflow.WorkflowEngineViewModel
-import com.example.ui.features.workspace.FileWorkspaceScreen
-import com.example.ui.features.workspace.FileWorkspaceViewModel
+import com.example.ui.features.scanner.ScannerStudioScreen
+import com.example.ui.features.scanner.ScannerStudioViewModel
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
 import com.example.ui.theme.ClipperCyan
@@ -177,14 +170,10 @@ fun StudioScreen(
     localAssistantViewModel: LocalAssistantViewModel,
     galleryMemoryViewModel: GalleryMemoryViewModel,
     notificationInboxViewModel: NotificationInboxViewModel,
-    storageForensicsViewModel: StorageForensicsViewModel,
     pdfStudioViewModel: PdfStudioViewModel,
-    personalVaultViewModel: PersonalVaultViewModel,
-    fileWorkspaceViewModel: FileWorkspaceViewModel,
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
-    jsonLabViewModel: JsonLabViewModel,
-    workflowEngineViewModel: WorkflowEngineViewModel,
+    scannerStudioViewModel: ScannerStudioViewModel,
     onSendUrlToDownloader: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -226,7 +215,11 @@ fun StudioScreen(
                         onBack = { viewModel.openTool(null) },
                     )
                 }
-                LocalAssistantScreen(viewModel = localAssistantViewModel, modifier = Modifier.weight(1f))
+                LocalAssistantScreen(
+                    viewModel = localAssistantViewModel,
+                    onSendUrlToDownloader = onSendUrlToDownloader,
+                    modifier = Modifier.weight(1f),
+                )
             }
         } else if (activeTool == StudioToolId.GALLERY_MEMORY) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
@@ -250,17 +243,6 @@ fun StudioScreen(
                 }
                 NotificationInboxScreen(viewModel = notificationInboxViewModel, modifier = Modifier.weight(1f))
             }
-        } else if (activeTool == StudioToolId.STORAGE_FORENSICS) {
-            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    ToolWorkspaceHeader(
-                        title = tr(activeTool.title),
-                        subtitle = tr(activeTool.subtitle),
-                        onBack = { viewModel.openTool(null) },
-                    )
-                }
-                StorageForensicsScreen(viewModel = storageForensicsViewModel, modifier = Modifier.weight(1f))
-            }
         } else if (activeTool == StudioToolId.PDF_STUDIO) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
                 Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
@@ -271,28 +253,6 @@ fun StudioScreen(
                     )
                 }
                 PdfStudioScreen(viewModel = pdfStudioViewModel, modifier = Modifier.weight(1f))
-            }
-        } else if (activeTool == StudioToolId.PERSONAL_VAULT) {
-            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    ToolWorkspaceHeader(
-                        title = tr(activeTool.title),
-                        subtitle = tr(activeTool.subtitle),
-                        onBack = { viewModel.openTool(null) },
-                    )
-                }
-                PersonalVaultScreen(viewModel = personalVaultViewModel, modifier = Modifier.weight(1f))
-            }
-        } else if (activeTool == StudioToolId.FILE_WORKSPACE) {
-            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    ToolWorkspaceHeader(
-                        title = tr(activeTool.title),
-                        subtitle = tr(activeTool.subtitle),
-                        onBack = { viewModel.openTool(null) },
-                    )
-                }
-                FileWorkspaceScreen(viewModel = fileWorkspaceViewModel, modifier = Modifier.weight(1f))
             }
         } else if (activeTool == StudioToolId.LINK_BYPASS) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
@@ -306,6 +266,7 @@ fun StudioScreen(
                 LinkBypassScreen(
                     viewModel = linkBypassViewModel,
                     onSendToDownloader = onSendUrlToDownloader,
+                    onOpenLocalAssistant = { viewModel.openTool(StudioToolId.LOCAL_ASSISTANT) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -356,6 +317,7 @@ fun StudioScreen(
                     WebFetcherScreen(
                         viewModel = webFetcherViewModel,
                         onSendToDownloader = onSendUrlToDownloader,
+                        onOpenLocalAssistant = { viewModel.openTool(StudioToolId.LOCAL_ASSISTANT) },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -459,7 +421,7 @@ fun StudioScreen(
                 }
                 AudioStemDenoiseScreen(viewModel = audioStemDenoiseViewModel, modifier = Modifier.weight(1f))
             }
-        } else if (activeTool == StudioToolId.JSON_LAB) {
+        } else if (activeTool == StudioToolId.SCANNER_STUDIO) {
             Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
                 Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                     ToolWorkspaceHeader(
@@ -468,18 +430,11 @@ fun StudioScreen(
                         onBack = { viewModel.openTool(null) },
                     )
                 }
-                JsonLabScreen(viewModel = jsonLabViewModel, modifier = Modifier.weight(1f))
-            }
-        } else if (activeTool == StudioToolId.WORKFLOW_ENGINE) {
-            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
-                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                    ToolWorkspaceHeader(
-                        title = activeTool.title,
-                        subtitle = activeTool.subtitle,
-                        onBack = { viewModel.openTool(null) },
-                    )
-                }
-                WorkflowEngineScreen(viewModel = workflowEngineViewModel, modifier = Modifier.weight(1f))
+                ScannerStudioScreen(
+                    viewModel = scannerStudioViewModel,
+                    onSendUrlToDownloader = onSendUrlToDownloader,
+                    modifier = Modifier.weight(1f),
+                )
             }
         } else {
             Box(
@@ -629,10 +584,7 @@ fun StudioScreen(
                         StudioToolId.LOCAL_ASSISTANT,
                         StudioToolId.GALLERY_MEMORY,
                         StudioToolId.NOTIFICATION_INBOX,
-                        StudioToolId.STORAGE_FORENSICS,
                         StudioToolId.PDF_STUDIO,
-                        StudioToolId.PERSONAL_VAULT,
-                        StudioToolId.FILE_WORKSPACE,
                         StudioToolId.LINK_BYPASS,
                         StudioToolId.SEO_TRENDS,
                         StudioToolId.COMIC_SCRAPER,
@@ -647,8 +599,7 @@ fun StudioScreen(
                         StudioToolId.CAPTIONS_STUDIO,
                         StudioToolId.VIDEO_BG_REMOVER,
                         StudioToolId.AUDIO_STEM_DENOISE,
-                        StudioToolId.JSON_LAB,
-                        StudioToolId.WORKFLOW_ENGINE -> Unit
+                        StudioToolId.SCANNER_STUDIO -> Unit
                     }
                 }
             }
@@ -670,10 +621,7 @@ private fun ProLabHubGrid(
         it == StudioToolId.LOCAL_ASSISTANT ||
             it == StudioToolId.GALLERY_MEMORY ||
             it == StudioToolId.NOTIFICATION_INBOX ||
-            it == StudioToolId.STORAGE_FORENSICS ||
             it == StudioToolId.PDF_STUDIO ||
-            it == StudioToolId.PERSONAL_VAULT ||
-            it == StudioToolId.FILE_WORKSPACE ||
             it == StudioToolId.LINK_BYPASS ||
             it == StudioToolId.SEO_TRENDS ||
             it == StudioToolId.COMIC_SCRAPER ||
@@ -684,8 +632,7 @@ private fun ProLabHubGrid(
             it == StudioToolId.IMAGE_STUDIO ||
             it == StudioToolId.VIDEO_BG_REMOVER ||
             it == StudioToolId.AUDIO_STEM_DENOISE ||
-            it == StudioToolId.JSON_LAB ||
-            it == StudioToolId.WORKFLOW_ENGINE
+            it == StudioToolId.SCANNER_STUDIO
     }
     val rows = tools.chunked(2)
 
@@ -697,7 +644,7 @@ private fun ProLabHubGrid(
         item {
             SectionHeader(
                 title = tr("Pro Media Lab"),
-                subtitle = tr("33 offline & open-source pro tools: BEN3 Video BG Remover, Demucs/DeepFilterNet, JSON Lab, Temporal/Firecrawl & Media Lab."),
+                subtitle = tr("On-device ONNX Local AI Assistant, Real QR/Barcode Studio, BEN3 Video BG Remover, Demucs/DeepFilterNet & Pro Media Suite."),
                 accentColor = ClipperCyan,
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -761,13 +708,25 @@ private fun ProLabHubGrid(
             )
         }
 
-        // Featured Open-Source Pro Tools: BEN3 Video BG Remover, Demucs/DeepFilterNet, JSON Lab, Temporal/Firecrawl
+        // Featured Open-Source Pro Tools: Local AI Assistant (ONNX), BEN3 Video BG Remover, Demucs/DeepFilterNet
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.LOCAL_ASSISTANT,
+                icon = Icons.Outlined.Psychology,
+                badge = "REAL ONNX AI",
+                description = "Download real local ONNX models (Flan-T5, SmolLM2, Qwen2.5), click Activate & automate Downloader, Unshortener & Web Fetcher.",
+                accent = ClipperIndigo,
+                softBg = ClipperIndigoSoft,
+                buttonTag = "studio_open_local_assistant_button",
+                onClick = { onSelectTool(StudioToolId.LOCAL_ASSISTANT) },
+            )
+        }
         item {
             FeaturedProToolBanner(
                 tool = StudioToolId.VIDEO_BG_REMOVER,
                 icon = Icons.Outlined.AutoFixHigh,
-                badge = "BEN3 + CLI",
-                description = "Temporal ONNX video matting (BEN3/BEN2 & MODNet), green screen/bokeh backdrops, H.264 render & CLI exporter.",
+                badge = "BEN3 ONNX",
+                description = "Temporal ONNX video matting (BEN3/BEN2 & MODNet), green screen/bokeh backdrops & H.264 render.",
                 accent = ClipperMagenta,
                 softBg = ClipperMagentaSoft,
                 buttonTag = "studio_open_video_bg_remover_button",
@@ -784,44 +743,6 @@ private fun ProLabHubGrid(
                 softBg = ClipperEmeraldSoft,
                 buttonTag = "studio_open_audio_stem_denoise_button",
                 onClick = { onSelectTool(StudioToolId.AUDIO_STEM_DENOISE) },
-            )
-        }
-        item {
-            FeaturedProToolBanner(
-                tool = StudioToolId.JSON_LAB,
-                icon = Icons.Outlined.DataObject,
-                badge = "JQ + GRON",
-                description = "simdjson/orjson tape scanner, jq pipe filters, gron/--ungron flattener & json_repair for broken LLM JSON.",
-                accent = ClipperIndigo,
-                softBg = ClipperIndigoSoft,
-                buttonTag = "studio_open_json_lab_button",
-                onClick = { onSelectTool(StudioToolId.JSON_LAB) },
-            )
-        }
-        item {
-            FeaturedProToolBanner(
-                tool = StudioToolId.WORKFLOW_ENGINE,
-                icon = Icons.Outlined.AccountTree,
-                badge = "TEMPORAL",
-                description = "Firecrawl web-to-Markdown extractor + crash-safe Temporal durable checkpointed pipelines with retries.",
-                accent = ClipperAmber,
-                softBg = ClipperAmberSoft,
-                buttonTag = "studio_open_workflow_engine_button",
-                onClick = { onSelectTool(StudioToolId.WORKFLOW_ENGINE) },
-            )
-        }
-
-        // === NEW 7-TOOL PERSONAL INTELLIGENCE & PRIVACY SUITE ===
-        item {
-            FeaturedProToolBanner(
-                tool = StudioToolId.LOCAL_ASSISTANT,
-                icon = Icons.Outlined.Psychology,
-                badge = "ZERO-CLOUD",
-                description = "Search selected files, extractive TF-IDF summaries, organize notes, exact math/units & user-approved actions.",
-                accent = ClipperIndigo,
-                softBg = ClipperIndigoSoft,
-                buttonTag = "studio_open_local_assistant_button",
-                onClick = { onSelectTool(StudioToolId.LOCAL_ASSISTANT) },
             )
         }
         item {
@@ -850,18 +771,6 @@ private fun ProLabHubGrid(
         }
         item {
             FeaturedProToolBanner(
-                tool = StudioToolId.STORAGE_FORENSICS,
-                icon = Icons.Outlined.Storage,
-                badge = "FORENSICS",
-                description = "Find hidden large files, exact SHA-256 duplicates, old unused files, live storage trends & confirmed safe cleanup.",
-                accent = ClipperAmber,
-                softBg = ClipperAmberSoft,
-                buttonTag = "studio_open_storage_forensics_button",
-                onClick = { onSelectTool(StudioToolId.STORAGE_FORENSICS) },
-            )
-        }
-        item {
-            FeaturedProToolBanner(
                 tool = StudioToolId.PDF_STUDIO,
                 icon = Icons.Outlined.PictureAsPdf,
                 badge = "OFFLINE PDF",
@@ -874,26 +783,14 @@ private fun ProLabHubGrid(
         }
         item {
             FeaturedProToolBanner(
-                tool = StudioToolId.PERSONAL_VAULT,
-                icon = Icons.Outlined.EnhancedEncryption,
-                badge = "AES-256-GCM",
-                description = "Encrypted offline vault combining notes, private files, IDs, warranties, receipts, passwords & important records.",
-                accent = ClipperMagenta,
-                softBg = ClipperMagentaSoft,
-                buttonTag = "studio_open_personal_vault_button",
-                onClick = { onSelectTool(StudioToolId.PERSONAL_VAULT) },
-            )
-        }
-        item {
-            FeaturedProToolBanner(
-                tool = StudioToolId.FILE_WORKSPACE,
-                icon = Icons.Outlined.Workspaces,
-                badge = "WORKSPACE",
-                description = "Unified Downloads, APKs, PDFs, Media & Archives with advanced filters, SHA-256 duplicates, bulk rename & metadata.",
-                accent = ClipperIndigo,
-                softBg = ClipperIndigoSoft,
-                buttonTag = "studio_open_file_workspace_button",
-                onClick = { onSelectTool(StudioToolId.FILE_WORKSPACE) },
+                tool = StudioToolId.SCANNER_STUDIO,
+                icon = Icons.Outlined.QrCodeScanner,
+                badge = "QR + BARCODE",
+                description = "Convert any link, text, Wi-Fi, contact or code into verified real scannable QR/Barcodes + live camera & photo scanner.",
+                accent = ClipperCyan,
+                softBg = ClipperCyanSoft,
+                buttonTag = "studio_open_scanner_studio_button",
+                onClick = { onSelectTool(StudioToolId.SCANNER_STUDIO) },
             )
         }
 
@@ -1467,10 +1364,7 @@ private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color
     StudioToolId.LOCAL_ASSISTANT -> Triple(Icons.Outlined.Psychology, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.GALLERY_MEMORY -> Triple(Icons.Outlined.DocumentScanner, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.NOTIFICATION_INBOX -> Triple(Icons.Outlined.NotificationsActive, ClipperCyan, ClipperCyanSoft)
-    StudioToolId.STORAGE_FORENSICS -> Triple(Icons.Outlined.Storage, ClipperAmber, ClipperAmberSoft)
     StudioToolId.PDF_STUDIO -> Triple(Icons.Outlined.PictureAsPdf, ClipperRose, ClipperRoseSoft)
-    StudioToolId.PERSONAL_VAULT -> Triple(Icons.Outlined.EnhancedEncryption, ClipperMagenta, ClipperMagentaSoft)
-    StudioToolId.FILE_WORKSPACE -> Triple(Icons.Outlined.Workspaces, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.LINK_BYPASS -> Triple(Icons.Outlined.LinkOff, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.SEO_TRENDS -> Triple(Icons.AutoMirrored.Outlined.TrendingUp, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.COMIC_SCRAPER -> Triple(Icons.Outlined.AutoStories, ClipperMagenta, ClipperMagentaSoft)
@@ -1495,8 +1389,7 @@ private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color
     StudioToolId.CAPTIONS_STUDIO -> Triple(Icons.Outlined.Subtitles, ClipperIndigo, ClipperIndigoSoft)
     StudioToolId.VIDEO_BG_REMOVER -> Triple(Icons.Outlined.AutoFixHigh, ClipperMagenta, ClipperMagentaSoft)
     StudioToolId.AUDIO_STEM_DENOISE -> Triple(Icons.Outlined.Equalizer, ClipperEmerald, ClipperEmeraldSoft)
-    StudioToolId.JSON_LAB -> Triple(Icons.Outlined.DataObject, ClipperIndigo, ClipperIndigoSoft)
-    StudioToolId.WORKFLOW_ENGINE -> Triple(Icons.Outlined.AccountTree, ClipperAmber, ClipperAmberSoft)
+    StudioToolId.SCANNER_STUDIO -> Triple(Icons.Outlined.QrCodeScanner, ClipperCyan, ClipperCyanSoft)
 }
 
 @Composable

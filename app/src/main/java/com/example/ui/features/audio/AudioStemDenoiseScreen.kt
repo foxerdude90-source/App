@@ -95,14 +95,6 @@ fun AudioStemDenoiseScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            item {
-                SectionHeader(
-                    title = "Demucs Stems & DeepFilterNet",
-                    subtitle = "Separate songs/videos into clean Vocals, Drums, Bass & Instrumental stems, or strip heavy background noise with DeepFilterNet.",
-                    accentColor = ClipperCyan,
-                )
-            }
-
             // Mode Tabs + Media Picker
             item {
                 StudioCard {

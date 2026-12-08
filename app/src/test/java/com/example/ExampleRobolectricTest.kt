@@ -17,6 +17,7 @@ import com.example.ui.theme.CaptionFontCatalog
 import com.example.ui.theme.ClipperTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -658,7 +659,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun proLab_allSevenPersonalIntelligencePagesOpenAndNavigateCleanly() {
+    fun proLab_keptIntelligencePagesOpenCleanlyAndRemovedPagesDoNotExist() {
         composeTestRule.setContent {
             ClipperTheme {
                 ClipperApp()
@@ -669,17 +670,15 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
 
-        val pages = listOf(
+        val keptPages = listOf(
             "studio_open_local_assistant_button" to "local_assistant_screen",
             "studio_open_gallery_memory_button" to "gallery_memory_screen",
             "studio_open_notification_inbox_button" to "notification_inbox_screen",
-            "studio_open_storage_forensics_button" to "storage_forensics_screen",
             "studio_open_pdf_studio_button" to "pdf_studio_screen",
-            "studio_open_personal_vault_button" to "personal_vault_lock_screen",
-            "studio_open_file_workspace_button" to "file_workspace_screen",
+            "studio_open_scanner_studio_button" to "scanner_studio_screen",
         )
 
-        pages.forEach { (openTag, screenTag) ->
+        keptPages.forEach { (openTag, screenTag) ->
             composeTestRule.onNodeWithTag("studio_hub_lazy_column")
                 .performScrollToNode(hasTestTag(openTag))
             composeTestRule.onNodeWithTag(openTag).performClick()
@@ -687,6 +686,18 @@ class ExampleRobolectricTest {
             composeTestRule.onNodeWithTag(screenTag).assertIsDisplayed()
             composeTestRule.onNodeWithTag("studio_back_button").performClick()
             composeTestRule.waitForIdle()
+        }
+
+        // Verify removed bloated dedicated pages are gone from Pro Lab
+        val removedTags = listOf(
+            "studio_open_json_lab_button",
+            "studio_open_workflow_engine_button",
+            "studio_open_storage_forensics_button",
+            "studio_open_personal_vault_button",
+            "studio_open_file_workspace_button",
+        )
+        removedTags.forEach { tag ->
+            assertEquals(0, composeTestRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().size)
         }
     }
 
@@ -749,7 +760,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun proLab_localAssistantFileManagerAndStorageAndPhotosVerificationCardsDisplay() {
+    fun proLab_realOnnxLocalAssistantCatalogAndGalleryVerificationDisplay() {
         composeTestRule.setContent {
             ClipperTheme {
                 ClipperApp()
@@ -757,45 +768,32 @@ class ExampleRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
+        // 0. Media Downloader shows right-hand Local AI Assistant card
+        composeTestRule.onNodeWithTag("fetch_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_right_hand_inactive_fetcher"))
+        composeTestRule.onNodeWithTag("assistant_right_hand_inactive_fetcher").assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
 
-        // 1. Local Assistant: Files tab shows Device File Manager Access & Local Engine tab shows Ollama controls
+        // 1. Real Local AI Assistant (ONNX) displays downloadable model catalog & workflow automation controls
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
             .performScrollToNode(hasTestTag("studio_open_local_assistant_button"))
         composeTestRule.onNodeWithTag("studio_open_local_assistant_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("assistant_tab_files").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("assistant_file_manager_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("assistant_connect_folder_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("assistant_select_files_button").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("assistant_tab_local_ai").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
-            .performScrollToNode(hasTestTag("assistant_ollama_start_server_button"))
-        composeTestRule.onNodeWithTag("assistant_ollama_start_server_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
-            .performScrollToNode(hasTestTag("assistant_ollama_pull_model_button"))
-        composeTestRule.onNodeWithTag("assistant_ollama_pull_model_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("local_assistant_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("local_assistant_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_download_assistant_flan_t5_small_onnx"))
+        composeTestRule.onNodeWithTag("assistant_download_assistant_flan_t5_small_onnx").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("local_assistant_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_download_assistant_smollm2_135m_onnx"))
+        composeTestRule.onNodeWithTag("assistant_download_assistant_smollm2_135m_onnx").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
 
-        // 2. Storage Forensics: shows Storage Access Verification Card
-        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
-            .performScrollToNode(hasTestTag("studio_open_storage_forensics_button"))
-        composeTestRule.onNodeWithTag("studio_open_storage_forensics_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("storage_verification_card").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("storage_verify_access_button").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("studio_back_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // 3. Gallery Memory (Photos): shows Photos & Gallery Access Verification Card
+        // 2. Gallery Memory (Photos): shows Photos & Gallery Access Verification Card
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
             .performScrollToNode(hasTestTag("studio_open_gallery_memory_button"))
         composeTestRule.onNodeWithTag("studio_open_gallery_memory_button").performClick()
@@ -933,7 +931,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun cutoutAndAssistantAndStorageGalleryUpgrades_renderAllNewControls() {
+    fun cutoutAndAssistantAndGalleryUpgrades_renderAllNewControls() {
         composeTestRule.setContent {
             ClipperTheme {
                 ClipperApp()
@@ -959,7 +957,7 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("cutout_format_webp").assertIsDisplayed()
         composeTestRule.onNodeWithTag("cutout_format_pdf").assertIsDisplayed()
 
-        // 2. Local Assistant: starts clean with NO old suggestions & has auto-storage button in Files
+        // 2. Local AI Assistant: clean ONNX model hub with zero old fake suggestions
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
@@ -976,26 +974,13 @@ class ExampleRobolectricTest {
             composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Private Local Assistant ready", substring = true))
                 .fetchSemanticsNodes().size,
         )
-        composeTestRule.onNodeWithTag("assistant_tab_files").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("assistant_allow_storage_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("local_assistant_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_prompt_input"))
+        composeTestRule.onNodeWithTag("assistant_prompt_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
 
-        // 3. Storage Forensics: Similar Photos sub-mode & APKs/Junk tab
-        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
-            .performScrollToNode(hasTestTag("studio_open_storage_forensics_button"))
-        composeTestRule.onNodeWithTag("studio_open_storage_forensics_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("storage_tab_duplicates").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("storage_dup_mode_similar").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("storage_tab_apks_junk").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("studio_back_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // 4. Gallery Memory: Quick OCR & Permission auto-fetch controls
+        // 3. Gallery Memory: Quick OCR & Permission auto-fetch controls
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
             .performScrollToNode(hasTestTag("studio_open_gallery_memory_button"))
         composeTestRule.onNodeWithTag("studio_open_gallery_memory_button").performClick()
@@ -1060,7 +1045,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun openSourceUpgrades_captionsSyncBen3VideoBgDemucsJsonLabWorkflowUpscaleAndStealthRenderCleanly() {
+    fun openSourceUpgrades_captionsSyncBen3VideoBgDemucsUpscaleStealthAndOnnxAssistantRenderCleanly() {
         composeTestRule.setContent {
             ClipperTheme {
                 ClipperApp()
@@ -1075,16 +1060,17 @@ class ExampleRobolectricTest {
             .performScrollToNode(hasTestTag("upscale_realesrgan_pick_photo_button"))
         composeTestRule.onNodeWithTag("upscale_realesrgan_pick_photo_button").assertIsDisplayed()
 
-        // 2. Cutout tab: switch seamlessly to Video BG Remover (BEN3)
+        // 2. Cutout tab: switch seamlessly to Video BG Remover (BEN3) and confirm Copy CLI card is removed
         composeTestRule.onNodeWithTag("nav_tab_cutout").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cutout_mode_video_ben3_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("video_bg_remover_screen").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodes(hasTestTag("video_bg_copy_cli_button")).fetchSemanticsNodes().size)
         composeTestRule.onNodeWithTag("cutout_mode_photo_button").performClick()
         composeTestRule.waitForIdle()
 
-        // 3. Pro Lab: open Demucs & DeepFilterNet, JSON Lab, Temporal & Firecrawl, Captions Sync, Link Bypass Stealth, Local AI
+        // 3. Pro Lab: Demucs & DeepFilterNet, Captions Sync, Link Bypass Stealth, and ONNX Local AI Assistant
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
 
@@ -1094,27 +1080,6 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("studio_open_audio_stem_denoise_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("audio_stem_denoise_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("studio_back_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // JSON Lab (json_repair + jq + gron + simdjson)
-        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
-            .performScrollToNode(hasTestTag("studio_open_json_lab_button"))
-        composeTestRule.onNodeWithTag("studio_open_json_lab_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("json_lab_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("json_lab_repair_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("studio_back_button").performClick()
-        composeTestRule.waitForIdle()
-
-        // Temporal & Firecrawl
-        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
-            .performScrollToNode(hasTestTag("studio_open_workflow_engine_button"))
-        composeTestRule.onNodeWithTag("studio_open_workflow_engine_button").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("workflow_engine_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("workflow_run_durable_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
 
@@ -1128,11 +1093,14 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Link Bypass: Scrapling + Camoufox + Crawlee stealth card
+        // Link Bypass: Scrapling + Camoufox + Crawlee stealth card + Right-Hand Assistant shortcut
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
             .performScrollToNode(hasTestTag("studio_open_link_bypass_button"))
         composeTestRule.onNodeWithTag("studio_open_link_bypass_button").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_right_hand_inactive_link_bypass"))
+        composeTestRule.onNodeWithTag("assistant_right_hand_inactive_link_bypass").assertIsDisplayed()
         composeTestRule.onNodeWithTag("link_bypass_lazy_column")
             .performScrollToNode(hasTestTag("link_bypass_stealth_lab_header"))
         composeTestRule.onNodeWithTag("link_bypass_stealth_lab_header").performClick()
@@ -1143,17 +1111,254 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
 
-        // Local Assistant -> Local Engine: llama.cpp GGUF + vLLM + OpenClaw
+        // Local AI Assistant (ONNX): real downloadable models + direct/crawl runner
         composeTestRule.onNodeWithTag("studio_hub_lazy_column")
             .performScrollToNode(hasTestTag("studio_open_local_assistant_button"))
         composeTestRule.onNodeWithTag("studio_open_local_assistant_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("assistant_tab_local_ai").performClick()
+        composeTestRule.onNodeWithTag("local_assistant_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_run_crawl_button"))
+        composeTestRule.onNodeWithTag("assistant_run_crawl_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun vault_realVsFakeDecoyPinIsolationAndRekeyToPatternLock() {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val vaultDir = java.io.File(ctx.filesDir, "personal_vault")
+        vaultDir.deleteRecursively()
+        try {
+            val realKey = com.example.core.vault.VaultCryptoEngine.initializeVaultWithFormat(
+                context = ctx,
+                secret = "4829",
+                lockFormat = com.example.core.vault.VaultLockFormat.PIN_NUMERIC,
+                decoySecret = "1357",
+            )
+            com.example.core.vault.VaultCryptoEngine.saveEncryptedRecords(
+                context = ctx,
+                records = listOf(
+                    com.example.core.vault.VaultRecord(
+                        category = com.example.core.vault.VaultCategory.PHOTO,
+                        title = "Private_Passport.jpg",
+                    ),
+                ),
+                key = realKey,
+                space = com.example.core.vault.VaultSpace.REAL,
+            )
+
+            // Wrong PIN MUST be rejected (impossible to unlock)
+            assertNull(com.example.core.vault.VaultCryptoEngine.unlockVaultSession(ctx, "0000"))
+
+            // Real PIN unlocks REAL space with real hidden items
+            val realSession = com.example.core.vault.VaultCryptoEngine.unlockVaultSession(ctx, "4829")
+            assertNotNull(realSession)
+            assertEquals(com.example.core.vault.VaultSpace.REAL, realSession!!.space)
+            assertEquals(1, realSession.records.size)
+            assertEquals("Private_Passport.jpg", realSession.records.first().title)
+
+            // Fake / Decoy PIN unlocks isolated DECOY space with ZERO real items exposed!
+            val decoySession = com.example.core.vault.VaultCryptoEngine.unlockVaultSession(ctx, "1357")
+            assertNotNull(decoySession)
+            assertEquals(com.example.core.vault.VaultSpace.DECOY, decoySession!!.space)
+            assertEquals(0, decoySession.records.size)
+
+            // Switch Real Vault lock format to 3x3 Pattern and re-encrypt
+            val patToken = com.example.core.vault.VaultCryptoEngine.encodePatternSecret(listOf(0, 3, 6, 7, 8))
+            com.example.core.vault.VaultCryptoEngine.rekeyRealVault(
+                context = ctx,
+                newSecret = patToken,
+                newFormat = com.example.core.vault.VaultLockFormat.PATTERN_3X3,
+                oldKey = realKey,
+                records = realSession.records,
+            )
+            // Old PIN no longer works; new Pattern unlocks all real records!
+            assertNull(com.example.core.vault.VaultCryptoEngine.unlockVaultSession(ctx, "4829"))
+            val patSession = com.example.core.vault.VaultCryptoEngine.unlockVaultSession(ctx, patToken)
+            assertNotNull(patSession)
+            assertEquals(com.example.core.vault.VaultLockFormat.PATTERN_3X3, patSession!!.lockFormat)
+            assertEquals("Private_Passport.jpg", patSession.records.first().title)
+        } finally {
+            vaultDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun proLab_scannerStudioOpensAndGeneratesVerifiedScannableCode() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
-            .performScrollToNode(hasTestTag("assistant_openclaw_run_button"))
-        composeTestRule.onNodeWithTag("assistant_openclaw_run_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_scanner_studio_button"))
+        composeTestRule.onNodeWithTag("studio_open_scanner_studio_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("scanner_studio_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_tab_create").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_tab_scan").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_save_png_button").assertIsDisplayed()
+
+        // Switch to Live Scanner tab and confirm camera + gallery scan controls render
+        composeTestRule.onNodeWithTag("scanner_tab_scan").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("scanner_toggle_camera_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("scanner_scan_image_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun jsonAutoRepair_silentlyHealsMalformedJsonAndTracksRepairs() {
+        val before = com.example.core.jsonlab.JsonAutoRepair.totalRepairsApplied
+        val brokenObj = """
+            ```json
+            {
+              // malformed payload from remote API
+              title: 'Clipper Stream',
+              ok: True,
+              formats: [ { ext: 'mp4', height: 1080, }, ],
+            ```
+        """.trimIndent()
+        val parsedObj = com.example.core.jsonlab.JsonAutoRepair.parseObjectSafe(brokenObj)
+        assertNotNull(parsedObj)
+        assertEquals("Clipper Stream", parsedObj!!.getString("title"))
+        org.junit.Assert.assertTrue(parsedObj.getBoolean("ok"))
+        assertEquals(1080, parsedObj.getJSONArray("formats").getJSONObject(0).getInt("height"))
+        org.junit.Assert.assertTrue(com.example.core.jsonlab.JsonAutoRepair.totalRepairsApplied > before)
+
+        val brokenArr = "[ { path: 'model.onnx', type: 'file', }, ]"
+        val parsedArr = com.example.core.jsonlab.JsonAutoRepair.parseArraySafe(brokenArr)
+        assertNotNull(parsedArr)
+        assertEquals("model.onnx", parsedArr!!.getJSONObject(0).getString("path"))
+    }
+
+    @Test
+    fun openSourceModelHub_fixesDemucs401UrlAndExposesFourRealLocalOnnxAssistantModels() {
+        val demucs = com.example.core.models.OpenSourceModelHub.getSpec(com.example.core.models.OpenSourceModelHub.ID_DEMUCS_HT)
+        assertNotNull(demucs)
+        org.junit.Assert.assertFalse(
+            "Demucs must NOT use dead 401 onnx-community/htdemucs-onnx URL",
+            demucs!!.downloadUrl.contains("onnx-community/htdemucs-onnx"),
+        )
+        org.junit.Assert.assertTrue(
+            "Demucs should point to public StemSplitio/htdemucs-onnx repo",
+            demucs.downloadUrl.contains("StemSplitio/htdemucs-onnx"),
+        )
+
+        val assistantModels = com.example.core.models.OpenSourceModelHub.catalog.filter {
+            it.category == com.example.core.models.OpenSourceModelCategory.LOCAL_AI_ASSISTANT
+        }
+        assertEquals(4, assistantModels.size)
+        assistantModels.forEach { spec ->
+            assertEquals(com.example.core.models.ModelArchiveType.MULTI_FILE_BUNDLE, spec.archiveType)
+            org.junit.Assert.assertTrue(
+                "${spec.id} must include tokenizer.json",
+                spec.bundleFiles.any { it.relativePath == "tokenizer.json" },
+            )
+            org.junit.Assert.assertTrue(
+                "${spec.id} must include real .onnx weight file",
+                spec.bundleFiles.any { it.relativePath.endsWith(".onnx") },
+            )
+        }
+    }
+
+    @Test
+    fun huggingFaceTokenizer_roundTripsBothUnigramSentencePieceAndByteLevelBpe() {
+        // 1. Unigram / SentencePiece tokenizer.json (Flan-T5 format)
+        val unigramJson = """
+            {
+              "model": {
+                "type": "Unigram",
+                "unk_id": 2,
+                "vocab": [
+                  ["<pad>", 0.0],
+                  ["</s>", 0.0],
+                  ["<unk>", 0.0],
+                  ["\u2581hello", -1.5],
+                  ["\u2581world", -1.8],
+                  ["\u2581", -2.5],
+                  ["h", -5.0], ["e", -5.0], ["l", -5.0], ["o", -5.0]
+                ]
+              },
+              "added_tokens": [
+                {"id": 1, "content": "</s>", "special": true}
+              ]
+            }
+        """.trimIndent()
+        val spTok = com.example.core.assistant.HuggingFaceTokenizer.loadFromJsonString(unigramJson)
+        val spIds = spTok.encode("hello world", addEos = true)
+        assertEquals(3, spIds.size)
+        assertEquals(3L, spIds[0])
+        assertEquals(4L, spIds[1])
+        assertEquals(1L, spIds[2])
+        assertEquals("hello world", spTok.decode(spIds, skipSpecialTokens = true))
+
+        // 2. Byte-Level BPE tokenizer.json (SmolLM2 / Qwen2.5 format)
+        val bpeJson = """
+            {
+              "model": {
+                "type": "BPE",
+                "vocab": {
+                  "<|im_start|>": 0,
+                  "<|im_end|>": 1,
+                  "h": 2, "i": 3, "hi": 4,
+                  "\u0120": 5, "a": 6, "i": 3, "\u0120a": 7, "\u0120ai": 8
+                },
+                "merges": ["h i", "\u0120 a", "\u0120a i"]
+              },
+              "added_tokens": [
+                {"id": 0, "content": "<|im_start|>", "special": true},
+                {"id": 1, "content": "<|im_end|>", "special": true}
+              ],
+              "decoder": {"type": "ByteLevel"}
+            }
+        """.trimIndent()
+        val bpeTok = com.example.core.assistant.HuggingFaceTokenizer.loadFromJsonString(bpeJson)
+        val bpeIds = bpeTok.encode("<|im_start|>hi ai<|im_end|>")
+        org.junit.Assert.assertTrue(bpeIds.contains(0L))
+        org.junit.Assert.assertTrue(bpeIds.contains(4L))
+        org.junit.Assert.assertTrue(bpeIds.contains(8L))
+        org.junit.Assert.assertTrue(bpeIds.contains(1L))
+        assertEquals("hi ai", bpeTok.decode(bpeIds, skipSpecialTokens = true))
+    }
+
+    @Test
+    fun assistantWorkflowHub_rejectsUndownloadedActivationAndDisablesRiskyAllFilesSettings() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        // Must never open risky MANAGE_EXTERNAL_STORAGE Settings that caused ColorOS crashes
+        org.junit.Assert.assertFalse(com.example.core.storage.DevicePermissionsHelper.supportsAllFilesAccessSettings())
+        org.junit.Assert.assertFalse(com.example.core.storage.DevicePermissionsHelper.hasAllFilesAccess())
+
+        // Cannot activate an ONNX model that has not been downloaded (zero fake simulation!)
+        val res = kotlinx.coroutines.runBlocking {
+            com.example.core.assistant.AssistantWorkflowHub.activateModel(
+                ctx,
+                com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_FLAN_T5_SMALL,
+            )
+        }
+        org.junit.Assert.assertTrue("Activating undownloaded model must fail", res.isFailure)
+        org.junit.Assert.assertFalse(com.example.core.assistant.AssistantWorkflowHub.state.value.isActivated)
+
+        // Toggle persistence works cleanly without crashing
+        com.example.core.assistant.AssistantWorkflowHub.setAutomationToggles(
+            context = ctx,
+            onDownload = true,
+            onUnshorten = false,
+            onWebCrawl = true,
+        )
+        org.junit.Assert.assertFalse(com.example.core.assistant.AssistantWorkflowHub.state.value.autoTriggerOnUnshorten)
+        com.example.core.assistant.AssistantWorkflowHub.setAutomationToggles(
+            context = ctx,
+            onDownload = true,
+            onUnshorten = true,
+            onWebCrawl = true,
+        )
     }
 }
+
 
 

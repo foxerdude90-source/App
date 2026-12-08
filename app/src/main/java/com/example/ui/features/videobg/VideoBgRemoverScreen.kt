@@ -142,7 +142,7 @@ fun VideoBgRemoverScreen(
             item {
                 SectionHeader(
                     title = "Video Background Remover (BEN3)",
-                    subtitle = "BEN3 / MODNet ONNX temporal video matting, motion-adaptive flicker suppression, green screen & Video Background Remover CLI.",
+                    subtitle = "BEN3 / MODNet ONNX temporal video matting, motion-adaptive flicker suppression & custom backdrops.",
                     accentColor = ClipperMagenta,
                 )
             }
@@ -525,58 +525,6 @@ fun VideoBgRemoverScreen(
                 }
             }
 
-            // Video Background Remover CLI & BEN3 Python Runner Card
-            item {
-                val fileName = state.sourceVideo?.fileName ?: "input.mp4"
-                StudioCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Terminal, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(20.dp))
-                        Text("Video Background Remover CLI & BEN3 Script", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Text(
-                        "Run full 4K GPU batching on desktop with the open-source Video Background Remover CLI or PramaLLC BEN3 Python pipeline.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkSlate,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                copyToClipboard(
-                                    "Video BG Remover CLI",
-                                    VideoBackgroundRemoverEngine.buildCliCommand(fileName, transparentMov = false),
-                                )
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("video_bg_copy_cli_button"),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Copy CLI")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                copyToClipboard(
-                                    "BEN3 Python Script",
-                                    VideoBackgroundRemoverEngine.buildBen3PythonScript(fileName),
-                                )
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("video_bg_copy_ben3_button"),
-                            shape = RoundedCornerShape(10.dp),
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Copy BEN3 .py")
-                        }
-                    }
-                }
-            }
         }
     }
 }

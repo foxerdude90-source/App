@@ -613,6 +613,92 @@ class ProLabSuiteUnitTests {
         assertFalse(mdRes.markdown.contains("Skip Nav"))
         assertTrue(mdRes.links.contains("https://example.com/guide"))
     }
+
+    // === Feature 13: Multi-Lock Vault (PIN / Pattern / Streaming AES-256-GCM) ===
+    @Test
+    fun vault_patternMidpointsValidationAndStreamingAesGcmRoundTrip() {
+        // 3x3 Pattern intermediate dot auto-snap math
+        assertEquals(1, VaultCryptoEngine.intermediatePatternDot(0, 2))
+        assertEquals(4, VaultCryptoEngine.intermediatePatternDot(0, 8))
+        assertEquals(4, VaultCryptoEngine.intermediatePatternDot(2, 6))
+        assertEquals(null, VaultCryptoEngine.intermediatePatternDot(0, 5))
+
+        val patSecret = VaultCryptoEngine.encodePatternSecret(listOf(0, 1, 2, 5, 8))
+        assertEquals("PAT:0-1-2-5-8", patSecret)
+        assertEquals(null, VaultCryptoEngine.validateCredentialForFormat(patSecret, com.example.core.vault.VaultLockFormat.PATTERN_3X3))
+        assertEquals(null, VaultCryptoEngine.validateCredentialForFormat("482910", com.example.core.vault.VaultLockFormat.PIN_NUMERIC))
+        assertNotNull(VaultCryptoEngine.validateCredentialForFormat("12", com.example.core.vault.VaultLockFormat.PIN_NUMERIC))
+        assertNotNull(VaultCryptoEngine.validateCredentialForFormat("abcd", com.example.core.vault.VaultLockFormat.PIN_NUMERIC))
+
+        // Chunked AES-256-GCM streaming round-trip (> 2 chunks = 140 KB) + tamper rejection
+        val salt = VaultCryptoEngine.generateSalt()
+        val key = VaultCryptoEngine.deriveAesKey("482910".toCharArray(), salt)
+        val wrongKey = VaultCryptoEngine.deriveAesKey("999999".toCharArray(), salt)
+        val original = ByteArray(140_000) { ((it * 31) and 0xFF).toByte() }
+        val tmpBlob = java.io.File.createTempFile("vault_stream_test", ".blob")
+        try {
+            tmpBlob.outputStream().use { out ->
+                val written = VaultCryptoEngine.encryptStream(ByteArrayInputStream(original), out, key)
+                assertEquals(original.size.toLong(), written)
+            }
+            val restored = java.io.ByteArrayOutputStream()
+            VaultCryptoEngine.decryptBlobFileToStream(tmpBlob, restored, key)
+            assertTrue("Streaming AES-256-GCM decrypted payload must match byte-for-byte", original.contentEquals(restored.toByteArray()))
+
+            // Wrong key MUST fail mathematically with AEADBadTagException
+            var wrongKeyBlocked = false
+            try {
+                VaultCryptoEngine.decryptBlobFileToStream(tmpBlob, java.io.ByteArrayOutputStream(), wrongKey)
+            } catch (_: AEADBadTagException) {
+                wrongKeyBlocked = true
+            }
+            assertTrue("Wrong vault key must fail GCM tag verification", wrongKeyBlocked)
+        } finally {
+            tmpBlob.delete()
+        }
+    }
+
+    // === Feature 14: Real ISO QR & Barcode Generator / Scanner Engine (ZXing Core) ===
+    @Test
+    fun scannerStudio_realQrAndBarcodesEncodeDecodeRoundTripAndCheckDigits() {
+        // EAN-13 & UPC-A exact check-digit math
+        assertEquals("4006381333931", com.example.core.scanner.ScannableCodeEngine.normalizeEan13("400638133393"))
+        assertEquals("036000291452", com.example.core.scanner.ScannableCodeEngine.normalizeUpcA("03600029145"))
+
+        // Structured payload builders
+        assertEquals("https://videodownloader.docscraftpro.online", com.example.core.scanner.ScannableCodeEngine.buildLinkPayload("videodownloader.docscraftpro.online"))
+        assertEquals("WIFI:T:WPA;S:StudioNet;P:Secret\\;123;;", com.example.core.scanner.ScannableCodeEngine.buildWifiPayload("StudioNet", "Secret;123"))
+
+        // Helper to render BitMatrix into ARGB pixels on pure JVM and decode back with MultiFormatReader
+        fun roundTrip(payload: String, format: com.example.core.scanner.ScannableFormat): String {
+            val matrix = com.example.core.scanner.ScannableCodeEngine.encodeToMatrix(payload, format, widthPx = 420, heightPx = if (format.is2D) 420 else 200)
+            val w = matrix.width
+            val h = matrix.height
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                for (x in 0 until w) {
+                    pixels[y * w + x] = if (matrix.get(x, y)) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+                }
+            }
+            val decoded = com.example.core.scanner.ScannableCodeEngine.decodeFromRgbPixels(pixels, w, h)
+            assertNotNull("Expected $format to decode cleanly for '$payload'", decoded)
+            return decoded!!.rawText
+        }
+
+        assertEquals("https://videodownloader.docscraftpro.online", roundTrip("https://videodownloader.docscraftpro.online", com.example.core.scanner.ScannableFormat.QR_CODE))
+        assertEquals("CLIPPER-2026-PRO", roundTrip("CLIPPER-2026-PRO", com.example.core.scanner.ScannableFormat.CODE_128))
+        assertEquals("4006381333931", roundTrip("400638133393", com.example.core.scanner.ScannableFormat.EAN_13))
+        assertEquals("036000291452", roundTrip("03600029145", com.example.core.scanner.ScannableFormat.UPC_A))
+        assertEquals("AZTEC-OK-99", roundTrip("AZTEC-OK-99", com.example.core.scanner.ScannableFormat.AZTEC))
+        assertEquals("PDF417-PAYLOAD", roundTrip("PDF417-PAYLOAD", com.example.core.scanner.ScannableFormat.PDF_417))
+
+        // Contrast ratio verification for all palettes
+        com.example.core.scanner.ScannablePalette.entries.forEach { pal ->
+            val ratio = com.example.core.scanner.ScannableCodeEngine.computeContrastRatio(pal.foregroundArgb, pal.backgroundArgb)
+            assertTrue("Palette ${pal.label} contrast must be >= 7.0 for instant scanning, got $ratio", ratio >= 7.0)
+        }
+    }
 }
+
 
 

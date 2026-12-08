@@ -105,6 +105,7 @@ import java.util.Locale
 fun LinkBypassScreen(
     viewModel: LinkBypassViewModel,
     onSendToDownloader: ((String) -> Unit)? = null,
+    onOpenLocalAssistant: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -125,6 +126,18 @@ fun LinkBypassScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            item {
+                com.example.ui.components.ActiveAssistantRightHandCard(
+                    pageSource = com.example.core.assistant.WorkflowEventSource.LINK_BYPASS,
+                    contextUrl = state.result?.cleanFinalUrl ?: state.urlInput.trim(),
+                    contextSummaryInput = state.result?.let { res ->
+                        "Original: ${res.originalUrl}\nResolved: ${res.cleanFinalUrl}\nHops: ${res.hops.size}"
+                    } ?: "",
+                    onSendUrlToDownloader = onSendToDownloader,
+                    onOpenAssistantSetup = onOpenLocalAssistant,
+                )
+            }
+
             // 1. Shortened URL Input & Stack Engine Selector Card
             item {
                 StudioCard {

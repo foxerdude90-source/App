@@ -141,6 +141,7 @@ fun FetchScreen(
     viewModel: FetchViewModel,
     modifier: Modifier = Modifier,
     onOpenInSongDetector: ((String) -> Unit)? = null,
+    onOpenLocalAssistant: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
@@ -171,6 +172,17 @@ fun FetchScreen(
                     title = tr("Media Downloader"),
                     subtitle = tr("Inspect formats with yt-dlp getInfo, select video or audio quality, and save directly to Downloads with live progress."),
                     accentColor = ClipperIndigo,
+                )
+            }
+
+            item {
+                com.example.ui.components.ActiveAssistantRightHandCard(
+                    pageSource = com.example.core.assistant.WorkflowEventSource.FETCHER,
+                    contextUrl = state.metadata?.sourceUrl ?: state.urlInput.trim(),
+                    contextSummaryInput = state.metadata?.let { meta ->
+                        "Title: ${meta.title}\nUploader: ${meta.uploader.orEmpty()}\nURL: ${meta.sourceUrl}\nDetails: ${meta.description.orEmpty().take(360)}"
+                    } ?: "",
+                    onOpenAssistantSetup = onOpenLocalAssistant,
                 )
             }
 

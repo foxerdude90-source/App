@@ -104,7 +104,6 @@ import com.example.ui.features.fetch.FetchScreen
 import com.example.ui.features.fetch.FetchViewModel
 import com.example.ui.features.gallerymemory.GalleryMemoryViewModel
 import com.example.ui.features.image.ImageStudioViewModel
-import com.example.ui.features.jsonlab.JsonLabViewModel
 import com.example.ui.features.maps.MapsScreen
 import com.example.ui.features.maps.MapsViewModel
 import com.example.ui.features.music.MusicDetectorViewModel
@@ -115,21 +114,18 @@ import com.example.ui.features.onboarding.LanguageSelectionScreen
 import com.example.ui.features.onboarding.StartupLoadingScreen
 import com.example.ui.features.pdfstudio.PdfStudioViewModel
 import com.example.ui.features.seo.SeoTrendsViewModel
-import com.example.ui.features.storage.StorageForensicsViewModel
 import com.example.ui.features.studio.StudioScreen
 import com.example.ui.features.studio.StudioToolId
 import com.example.ui.features.studio.StudioViewModel
 import com.example.ui.features.upscale.UpscaleScreen
 import com.example.ui.features.upscale.UpscaleViewModel
-import com.example.ui.features.vault.PersonalVaultViewModel
 import com.example.ui.features.velocity.VelocityViewModel
 import com.example.ui.features.videobg.VideoBgRemoverScreen
 import com.example.ui.features.videobg.VideoBgRemoverViewModel
 import com.example.ui.features.voice.VoiceScreen
 import com.example.ui.features.voice.VoiceViewModel
 import com.example.ui.features.webfetch.WebFetcherViewModel
-import com.example.ui.features.workflow.WorkflowEngineViewModel
-import com.example.ui.features.workspace.FileWorkspaceViewModel
+import com.example.ui.features.scanner.ScannerStudioViewModel
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
 import com.example.ui.theme.InkObsidian
@@ -215,14 +211,10 @@ fun ClipperApp(
     localAssistantViewModel: LocalAssistantViewModel = viewModel(),
     galleryMemoryViewModel: GalleryMemoryViewModel = viewModel(),
     notificationInboxViewModel: NotificationInboxViewModel = viewModel(),
-    storageForensicsViewModel: StorageForensicsViewModel = viewModel(),
     pdfStudioViewModel: PdfStudioViewModel = viewModel(),
-    personalVaultViewModel: PersonalVaultViewModel = viewModel(),
-    fileWorkspaceViewModel: FileWorkspaceViewModel = viewModel(),
     videoBgRemoverViewModel: VideoBgRemoverViewModel = viewModel(),
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel = viewModel(),
-    jsonLabViewModel: JsonLabViewModel = viewModel(),
-    workflowEngineViewModel: WorkflowEngineViewModel = viewModel(),
+    scannerStudioViewModel: ScannerStudioViewModel = viewModel(),
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -289,14 +281,10 @@ fun ClipperApp(
                             localAssistantViewModel = localAssistantViewModel,
                             galleryMemoryViewModel = galleryMemoryViewModel,
                             notificationInboxViewModel = notificationInboxViewModel,
-                            storageForensicsViewModel = storageForensicsViewModel,
                             pdfStudioViewModel = pdfStudioViewModel,
-                            personalVaultViewModel = personalVaultViewModel,
-                            fileWorkspaceViewModel = fileWorkspaceViewModel,
                             videoBgRemoverViewModel = videoBgRemoverViewModel,
                             audioStemDenoiseViewModel = audioStemDenoiseViewModel,
-                            jsonLabViewModel = jsonLabViewModel,
-                            workflowEngineViewModel = workflowEngineViewModel,
+                            scannerStudioViewModel = scannerStudioViewModel,
                             incomingDeepLink = incomingDeepLink,
                             onDeepLinkConsumed = onDeepLinkConsumed,
                         )
@@ -465,14 +453,10 @@ private fun ClipperMainWorkspace(
     localAssistantViewModel: LocalAssistantViewModel,
     galleryMemoryViewModel: GalleryMemoryViewModel,
     notificationInboxViewModel: NotificationInboxViewModel,
-    storageForensicsViewModel: StorageForensicsViewModel,
     pdfStudioViewModel: PdfStudioViewModel,
-    personalVaultViewModel: PersonalVaultViewModel,
-    fileWorkspaceViewModel: FileWorkspaceViewModel,
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
-    jsonLabViewModel: JsonLabViewModel,
-    workflowEngineViewModel: WorkflowEngineViewModel,
+    scannerStudioViewModel: ScannerStudioViewModel,
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -587,14 +571,10 @@ private fun ClipperMainWorkspace(
                         localAssistantViewModel = localAssistantViewModel,
                         galleryMemoryViewModel = galleryMemoryViewModel,
                         notificationInboxViewModel = notificationInboxViewModel,
-                        storageForensicsViewModel = storageForensicsViewModel,
                         pdfStudioViewModel = pdfStudioViewModel,
-                        personalVaultViewModel = personalVaultViewModel,
-                        fileWorkspaceViewModel = fileWorkspaceViewModel,
                         videoBgRemoverViewModel = videoBgRemoverViewModel,
                         audioStemDenoiseViewModel = audioStemDenoiseViewModel,
-                        jsonLabViewModel = jsonLabViewModel,
-                        workflowEngineViewModel = workflowEngineViewModel,
+                        scannerStudioViewModel = scannerStudioViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -604,6 +584,10 @@ private fun ClipperMainWorkspace(
                             fetchViewModel.onUrlChanged(cleanUrl)
                             studioViewModel.openTool(null)
                             activeTab = ClipperTab.FETCH
+                        },
+                        onOpenLocalAssistant = {
+                            activeTab = ClipperTab.STUDIO
+                            studioViewModel.openTool(StudioToolId.LOCAL_ASSISTANT)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -688,14 +672,10 @@ private fun ClipperMainWorkspace(
                     localAssistantViewModel = localAssistantViewModel,
                     galleryMemoryViewModel = galleryMemoryViewModel,
                     notificationInboxViewModel = notificationInboxViewModel,
-                    storageForensicsViewModel = storageForensicsViewModel,
                     pdfStudioViewModel = pdfStudioViewModel,
-                    personalVaultViewModel = personalVaultViewModel,
-                    fileWorkspaceViewModel = fileWorkspaceViewModel,
                     videoBgRemoverViewModel = videoBgRemoverViewModel,
                     audioStemDenoiseViewModel = audioStemDenoiseViewModel,
-                    jsonLabViewModel = jsonLabViewModel,
-                    workflowEngineViewModel = workflowEngineViewModel,
+                    scannerStudioViewModel = scannerStudioViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -705,6 +685,10 @@ private fun ClipperMainWorkspace(
                         fetchViewModel.onUrlChanged(cleanUrl)
                         studioViewModel.openTool(null)
                         activeTab = ClipperTab.FETCH
+                    },
+                    onOpenLocalAssistant = {
+                        activeTab = ClipperTab.STUDIO
+                        studioViewModel.openTool(StudioToolId.LOCAL_ASSISTANT)
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -737,16 +721,13 @@ private fun ClipperTabContent(
     localAssistantViewModel: LocalAssistantViewModel,
     galleryMemoryViewModel: GalleryMemoryViewModel,
     notificationInboxViewModel: NotificationInboxViewModel,
-    storageForensicsViewModel: StorageForensicsViewModel,
     pdfStudioViewModel: PdfStudioViewModel,
-    personalVaultViewModel: PersonalVaultViewModel,
-    fileWorkspaceViewModel: FileWorkspaceViewModel,
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
-    jsonLabViewModel: JsonLabViewModel,
-    workflowEngineViewModel: WorkflowEngineViewModel,
+    scannerStudioViewModel: ScannerStudioViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     onSendUrlToDownloader: (String) -> Unit,
+    onOpenLocalAssistant: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var cutoutVideoMode by rememberSaveable { mutableStateOf(false) }
@@ -764,6 +745,7 @@ private fun ClipperTabContent(
             ClipperTab.FETCH -> FetchScreen(
                 viewModel = fetchViewModel,
                 onOpenInSongDetector = onOpenSongLabWithUrl,
+                onOpenLocalAssistant = onOpenLocalAssistant,
                 modifier = Modifier.fillMaxSize(),
             )
             ClipperTab.UPSCALE -> UpscaleScreen(viewModel = upscaleViewModel, modifier = Modifier.fillMaxSize())
@@ -846,14 +828,10 @@ private fun ClipperTabContent(
                 localAssistantViewModel = localAssistantViewModel,
                 galleryMemoryViewModel = galleryMemoryViewModel,
                 notificationInboxViewModel = notificationInboxViewModel,
-                storageForensicsViewModel = storageForensicsViewModel,
                 pdfStudioViewModel = pdfStudioViewModel,
-                personalVaultViewModel = personalVaultViewModel,
-                fileWorkspaceViewModel = fileWorkspaceViewModel,
                 videoBgRemoverViewModel = videoBgRemoverViewModel,
                 audioStemDenoiseViewModel = audioStemDenoiseViewModel,
-                jsonLabViewModel = jsonLabViewModel,
-                workflowEngineViewModel = workflowEngineViewModel,
+                scannerStudioViewModel = scannerStudioViewModel,
                 onSendUrlToDownloader = onSendUrlToDownloader,
                 modifier = Modifier.fillMaxSize(),
             )

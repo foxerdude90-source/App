@@ -160,6 +160,13 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                                 statusBanner = if (assets.isEmpty()) "No downloadable assets detected on this URL." else "Found ${assets.size} downloadable asset(s) on \"$title\".",
                             )
                         }
+                        com.example.core.assistant.AssistantWorkflowHub.onWebPageCrawled(
+                            context = getApplication(),
+                            url = raw,
+                            pageTitle = title,
+                            contentSnippet = assets.take(8).joinToString("\n") { "${it.category.label}: ${it.filename} (${it.url})" },
+                            discoveredUrls = assets.map { it.url }.take(8),
+                        )
                     }
 
                     WebFetchMode.MANHWA_SCROLL -> {
@@ -189,6 +196,13 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                                 statusBanner = "Saved Manhwa Scroll \"${snapshot.title}\" (${snapshot.imageFiles.size} verified HD panels). Tap Open Scroll or export .CBZ / .PDF / Merged HD!",
                             )
                         }
+                        com.example.core.assistant.AssistantWorkflowHub.onWebPageCrawled(
+                            context = getApplication(),
+                            url = raw,
+                            pageTitle = snapshot.title,
+                            contentSnippet = "Saved ${snapshot.imageFiles.size} scroll panels offline.",
+                            discoveredUrls = listOf(raw),
+                        )
                     }
 
                     WebFetchMode.WHOLE_PAGE -> {
@@ -218,6 +232,13 @@ class WebFetcherViewModel(application: Application) : AndroidViewModel(applicati
                                 statusBanner = "Saved rendered page \"${snapshot.title}\" (${snapshot.assetCount} local assets) into Offline Vault!",
                             )
                         }
+                        com.example.core.assistant.AssistantWorkflowHub.onWebPageCrawled(
+                            context = getApplication(),
+                            url = raw,
+                            pageTitle = snapshot.title,
+                            contentSnippet = "Saved rendered offline webpage with ${snapshot.assetCount} local assets.",
+                            discoveredUrls = listOf(raw),
+                        )
                     }
 
                     WebFetchMode.SOURCE_CODE -> {

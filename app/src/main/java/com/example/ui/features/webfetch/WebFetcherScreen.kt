@@ -120,6 +120,7 @@ import java.util.Locale
 fun WebFetcherScreen(
     viewModel: WebFetcherViewModel,
     onSendToDownloader: ((String) -> Unit)? = null,
+    onOpenLocalAssistant: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -150,6 +151,19 @@ fun WebFetcherScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            item {
+                com.example.ui.components.ActiveAssistantRightHandCard(
+                    pageSource = com.example.core.assistant.WorkflowEventSource.WEB_FETCHER,
+                    contextUrl = state.urlInput.trim(),
+                    contextSummaryInput = if (state.assets.isNotEmpty()) {
+                        "Page: ${state.pageTitle}\nAssets found (${state.assets.size}): " +
+                            state.assets.take(6).joinToString(", ") { it.filename }
+                    } else "",
+                    onSendUrlToDownloader = onSendToDownloader,
+                    onOpenAssistantSetup = onOpenLocalAssistant,
+                )
+            }
+
             // 5-Mode Selector (2x2 clean grid + full-width Auto-Step Automation mode)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

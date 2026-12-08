@@ -677,6 +677,16 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                         savedResult = saved,
                     )
                 }
+                com.example.core.assistant.AssistantWorkflowHub.onMediaDownloaded(
+                    context = getApplication(),
+                    title = metadata?.title ?: saved.displayName,
+                    sourceUrl = url,
+                    fileName = saved.displayName,
+                    locationLabel = saved.locationLabel,
+                    sizeBytes = saved.sizeBytes,
+                    isAudioOnly = quality.trackType == QualityTrackType.AUDIO,
+                    description = metadata?.description,
+                )
             } catch (ce: CancellationException) {
                 _uiState.update {
                     it.copy(

@@ -210,7 +210,27 @@ object YoutubeDlMediaEngine {
             attachCommonReliabilityAndCookieOptions(context, this)
         }
 
-        val info: VideoInfo = YoutubeDL.getInstance().getInfo(request)
+        val info: VideoInfo = try {
+            YoutubeDL.getInstance().getInfo(request)
+        } catch (primaryErr: Throwable) {
+            val repairedMeta = runCatching {
+                val rawReq = YoutubeDLRequest(sanitizedUrl).apply {
+                    addOption("--no-playlist")
+                    addOption("--no-warnings")
+                    addOption("--dump-single-json")
+                    addOption("--skip-download")
+                    addOption("--socket-timeout", "20")
+                    attachCommonReliabilityAndCookieOptions(context, this)
+                }
+                val rawResp = YoutubeDL.getInstance().execute(rawReq)
+                val repairedObj = com.example.core.jsonlab.JsonAutoRepair.parseObjectSafe(rawResp.out)
+                repairedObj?.let { buildMetadataFromRepairedJson(it, sanitizedUrl) }
+            }.getOrNull()
+            if (repairedMeta != null) {
+                return@withContext repairedMeta
+            }
+            throw primaryErr
+        }
         val rawFormats: List<VideoFormat> = info.formats.orEmpty()
         val parsedFormats = rawFormats.mapNotNull { fmt ->
             val formatId = fmt.formatId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -274,6 +294,61 @@ object YoutubeDlMediaEngine {
             embeddedArtist = embeddedArtist,
             embeddedAlbum = embeddedAlbum,
             description = description,
+        )
+    }
+
+    private fun buildMetadataFromRepairedJson(
+        obj: org.json.JSONObject,
+        sanitizedUrl: String,
+    ): FetchedMediaMetadata {
+        val formatsArr = obj.optJSONArray("formats")
+        val parsedFormats = mutableListOf<RawStreamDescriptor>()
+        if (formatsArr != null) {
+            for (i in 0 until formatsArr.length()) {
+                val f = formatsArr.optJSONObject(i) ?: continue
+                val fmtId = f.optString("format_id", "").ifBlank { continue }
+                val fSize = f.optLong("filesize", -1L).takeIf { it > 0L }
+                    ?: f.optLong("filesize_approx", -1L).takeIf { it > 0L }
+                    ?: -1L
+                parsedFormats += RawStreamDescriptor(
+                    formatId = fmtId,
+                    ext = f.optString("ext", "mp4").lowercase(Locale.US).ifBlank { "mp4" },
+                    vcodec = f.optString("vcodec", "none").lowercase(Locale.US),
+                    acodec = f.optString("acodec", "none").lowercase(Locale.US),
+                    width = f.optInt("width", 0),
+                    height = f.optInt("height", 0),
+                    fps = f.optDouble("fps", 0.0).toInt().coerceAtLeast(0),
+                    fileSizeBytes = fSize,
+                    formatNote = f.optString("format_note", ""),
+                    bitrateKbps = f.optDouble("abr", f.optDouble("tbr", 0.0)).toInt().coerceAtLeast(0),
+                    sampleRateHz = f.optInt("asr", 0).coerceAtLeast(0),
+                    channels = f.optInt("audio_channels", 0).coerceAtLeast(0),
+                    directUrl = f.optString("url", "").takeIf { it.startsWith("http") },
+                )
+            }
+        }
+        val (hasAudio, audioFiles) = detectAudioFilesFromStreams(
+            formats = parsedFormats,
+            fallbackAcodec = obj.optString("acodec", "").ifBlank { null },
+            fallbackExt = obj.optString("ext", "").ifBlank { null },
+            fallbackUrl = obj.optString("url", "").ifBlank { null },
+        )
+        return FetchedMediaMetadata(
+            sourceUrl = sanitizedUrl,
+            title = obj.optString("title", "").trim().ifBlank { "Media Clip" },
+            uploader = obj.optString("uploader", "").trim().ifBlank { null },
+            durationSec = obj.optDouble("duration", 0.0).toLong().coerceAtLeast(0L),
+            thumbnailUrl = obj.optString("thumbnail", "").trim().ifBlank { null },
+            extractorName = obj.optString("extractor_key", "").ifBlank { obj.optString("extractor", "") }.ifBlank { null },
+            width = obj.optInt("width", 0),
+            height = obj.optInt("height", 0),
+            qualities = buildQualityOptions(parsedFormats, hasFfmpeg = ffmpegReady),
+            hasAudioTrack = hasAudio,
+            detectedAudioStreams = audioFiles,
+            embeddedTrack = obj.optString("track", "").ifBlank { null },
+            embeddedArtist = obj.optString("artist", "").ifBlank { null },
+            embeddedAlbum = obj.optString("album", "").ifBlank { null },
+            description = obj.optString("description", "").trim().ifBlank { null }?.take(2400),
         )
     }
 

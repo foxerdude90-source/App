@@ -205,6 +205,13 @@ class LinkBypassViewModel(application: Application) : AndroidViewModel(applicati
                         history = updatedHistory,
                     )
                 }
+                com.example.core.assistant.AssistantWorkflowHub.onLinkUnshortened(
+                    context = getApplication(),
+                    originalUrl = res.originalUrl,
+                    resolvedUrl = res.cleanFinalUrl,
+                    hopCount = res.hops.size,
+                    extraLinks = res.signals.map { it.extractedUrl }.filter { it.startsWith("http") }.distinct().take(5),
+                )
             } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isRunning = false, liveStatus = "") }
                 throw ce
