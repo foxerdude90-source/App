@@ -34,3 +34,7 @@
 -dontwarn com.startapp.**
 -dontwarn org.jetbrains.annotations.**
 
+# Keep Microsoft ONNX Runtime Java/JNI classes for Local AI Assistant inference
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+

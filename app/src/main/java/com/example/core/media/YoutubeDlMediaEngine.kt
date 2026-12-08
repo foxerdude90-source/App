@@ -1,6 +1,7 @@
 package com.example.core.media
 
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import com.yausername.ffmpeg.FFmpeg
@@ -8,10 +9,13 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.yausername.youtubedl_android.mapper.VideoInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import com.example.core.music.DetectedAudioFileInfo
 import java.io.File
@@ -183,6 +187,11 @@ object YoutubeDlMediaEngine {
     ) {
         request.addOption("--rm-cache-dir")
         request.addOption("-4")
+        request.addOption("--socket-timeout", "20")
+        request.addOption("--retries", "5")
+        request.addOption("--fragment-retries", "5")
+        request.addOption("--extractor-retries", "3")
+        request.addOption("--retry-sleep", "2")
         request.addOption("--extractor-args", "youtube:player_client=web_embedded,web,tv")
 
         val cookieFile = CookieSessionManager.cookieFile(context)
@@ -191,46 +200,77 @@ object YoutubeDlMediaEngine {
         }
     }
 
-    /**
-     * Fetches rich media metadata & available formats via `YoutubeDL.getInstance().getInfo(request)`.
-     * Always stores the original sanitized media URL in [FetchedMediaMetadata.sourceUrl] so
-     * subsequent downloads never rely on expiring direct CDN stream URLs.
-     */
     suspend fun fetchMediaMetadata(
         context: Context,
         rawUrl: String,
+        processId: String? = null,
+        timeoutMs: Long = 28_000L,
     ): FetchedMediaMetadata = withContext(Dispatchers.IO) {
         val sanitizedUrl = sanitizeMediaUrl(rawUrl)
         ensureInitialized(context)
 
-        val request = YoutubeDLRequest(sanitizedUrl).apply {
+        val effectiveProcId = processId ?: "clipper_info_${UUID.randomUUID()}"
+        val jsonRequest = YoutubeDLRequest(sanitizedUrl).apply {
             addOption("--no-playlist")
             addOption("--no-warnings")
-            addOption("--socket-timeout", "20")
+            addOption("--dump-single-json")
+            addOption("--skip-download")
             attachCommonReliabilityAndCookieOptions(context, this)
         }
 
-        val info: VideoInfo = try {
-            YoutubeDL.getInstance().getInfo(request)
-        } catch (primaryErr: Throwable) {
-            val repairedMeta = runCatching {
-                val rawReq = YoutubeDLRequest(sanitizedUrl).apply {
-                    addOption("--no-playlist")
-                    addOption("--no-warnings")
-                    addOption("--dump-single-json")
-                    addOption("--skip-download")
-                    addOption("--socket-timeout", "20")
-                    attachCommonReliabilityAndCookieOptions(context, this)
-                }
-                val rawResp = YoutubeDL.getInstance().execute(rawReq)
+        try {
+            val repaired = withTimeout(timeoutMs) {
+                val rawResp = YoutubeDL.getInstance().execute(jsonRequest, effectiveProcId)
                 val repairedObj = com.example.core.jsonlab.JsonAutoRepair.parseObjectSafe(rawResp.out)
                 repairedObj?.let { buildMetadataFromRepairedJson(it, sanitizedUrl) }
-            }.getOrNull()
-            if (repairedMeta != null) {
-                return@withContext repairedMeta
             }
-            throw primaryErr
+            if (repaired != null) {
+                return@withContext repaired
+            }
+        } catch (te: TimeoutCancellationException) {
+            cancelDownload(effectiveProcId)
+            throw java.net.SocketTimeoutException("Metadata lookup timed out after ${timeoutMs / 1000}s.")
+        } catch (ce: CancellationException) {
+            cancelDownload(effectiveProcId)
+            throw ce
+        } catch (primaryErr: Throwable) {
+            if (CookieSessionManager.isAuthOrRateLimitError(primaryErr.message) ||
+                primaryErr.message.orEmpty().contains("Unsupported URL", ignoreCase = true)
+            ) {
+                throw primaryErr
+            }
+            val fallbackRequest = YoutubeDLRequest(sanitizedUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                attachCommonReliabilityAndCookieOptions(context, this)
+            }
+            val info: VideoInfo = try {
+                withTimeout(timeoutMs) {
+                    YoutubeDL.getInstance().getInfo(fallbackRequest)
+                }
+            } catch (te: TimeoutCancellationException) {
+                throw java.net.SocketTimeoutException("Metadata lookup timed out after ${timeoutMs / 1000}s.")
+            } catch (_: Throwable) {
+                throw primaryErr
+            }
+            return@withContext mapVideoInfoToMetadata(info, sanitizedUrl)
         }
+
+        val fallbackRequest = YoutubeDLRequest(sanitizedUrl).apply {
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            attachCommonReliabilityAndCookieOptions(context, this)
+        }
+        val info = withTimeout(timeoutMs) {
+            YoutubeDL.getInstance().getInfo(fallbackRequest)
+        }
+        mapVideoInfoToMetadata(info, sanitizedUrl)
+    }
+
+    private fun mapVideoInfoToMetadata(
+        info: VideoInfo,
+        sanitizedUrl: String,
+    ): FetchedMediaMetadata {
         val rawFormats: List<VideoFormat> = info.formats.orEmpty()
         val parsedFormats = rawFormats.mapNotNull { fmt ->
             val formatId = fmt.formatId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -277,7 +317,7 @@ object YoutubeDlMediaEngine {
         val embeddedAlbum = readStringMember(info, "getAlbum", "album")
         val description = info.description?.trim()?.takeIf { it.isNotBlank() }?.take(2400)
 
-        FetchedMediaMetadata(
+        return FetchedMediaMetadata(
             sourceUrl = sanitizedUrl,
             title = safeTitle,
             uploader = info.uploader?.trim()?.takeIf { it.isNotBlank() },
@@ -506,7 +546,7 @@ object YoutubeDlMediaEngine {
                 ?.maxByOrNull { it.length() }
                 ?: error("Download completed without producing a playable output file.")
 
-            onProgress(DownloadProgressUpdate(0.99f, 0L, "Saving to Downloads..."))
+            onProgress(DownloadProgressUpdate(0.99f, 0L, "Saving to Gallery..."))
 
             val ext = downloadedFile.extension.lowercase(Locale.US).ifBlank { quality.ext.ifBlank { "mp4" } }
             val safeBase = MediaStoreSaver.sanitizeFileName(titleHint.ifBlank { downloadedFile.nameWithoutExtension })
@@ -661,24 +701,38 @@ object YoutubeDlMediaEngine {
         displayName: String,
         mimeType: String,
     ): SavedMediaResult {
+        val category = when {
+            mimeType.startsWith("video/", ignoreCase = true) -> SaveCategory.VIDEO
+            mimeType.startsWith("audio/", ignoreCase = true) -> SaveCategory.AUDIO
+            mimeType.startsWith("image/", ignoreCase = true) -> SaveCategory.IMAGE
+            else -> SaveCategory.DOCUMENT
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStoreSaver.saveFileToGallery(
                 context = context,
                 sourceFile = sourceFile,
                 displayName = displayName,
                 mimeType = mimeType,
-                category = SaveCategory.DOCUMENT,
+                category = category,
             )
         } else {
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val clipperDir = File(downloadsDir, "Clipper").apply { mkdirs() }
+            val publicDir = Environment.getExternalStoragePublicDirectory(category.directory)
+            val clipperDir = File(publicDir, "Clipper").apply { mkdirs() }
             val destFile = File(clipperDir, MediaStoreSaver.sanitizeFileName(displayName))
             sourceFile.copyTo(destFile, overwrite = true)
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(mimeType),
+                    null,
+                )
+            }
             SavedMediaResult(
                 uri = android.net.Uri.fromFile(destFile),
                 displayName = destFile.name,
                 sizeBytes = destFile.length(),
-                locationLabel = "Downloads/Clipper/${destFile.name}",
+                locationLabel = "${category.directory}/Clipper/${destFile.name}",
             )
         }
     }

@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ads.AdMobManager
 import com.example.core.ads.DownloadAdGateTracker
+import com.example.core.media.BackgroundDownloadCoordinator
 import com.example.core.media.BatchItemStatus
 import com.example.core.media.BatchQualityPreset
 import com.example.core.media.BatchQueueHelper
@@ -85,6 +86,9 @@ data class FetchUiState(
     val isPlayingInlineSongPreview: Boolean = false,
     val showInlineLyrics: Boolean = false,
     val showRewardedUnlockPrompt: Boolean = false,
+    val isBackgroundServiceActive: Boolean = false,
+    val showSmartLinkAdBreak: Boolean = false,
+    val totalCompletedDownloads: Int = 0,
 )
 
 class FetchViewModel(application: Application) : AndroidViewModel(application) {
@@ -101,13 +105,52 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
 
     private val localInspector = DirectMediaFetcher()
     private var activeJob: Job? = null
-    private var activeProcessId: String? = null
-    private var activeBatchJob: Job? = null
-    private var activeBatchProcessId: String? = null
+    private var activeInfoProcessId: String? = null
     private var activeSongScanJob: Job? = null
     private var activeSongScanProcessId: String? = null
     private var inlinePreviewJob: Job? = null
     private var inlinePreviewPlayer: MediaPlayer? = null
+
+    init {
+        BackgroundDownloadCoordinator.ensureLoaded(application)
+        viewModelScope.launch {
+            BackgroundDownloadCoordinator.batchState.collect { bg ->
+                _uiState.update { current ->
+                    current.copy(
+                        batchItems = bg.items,
+                        isBatchRunning = bg.isRunning,
+                        isBackgroundServiceActive = bg.serviceActive || bg.isRunning,
+                        showSmartLinkAdBreak = bg.pendingSmartLinkAdBreak,
+                        totalCompletedDownloads = bg.totalCompletedDownloads,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            BackgroundDownloadCoordinator.singleState.collect { single ->
+                _uiState.update { current ->
+                    if (single.isDownloading || single.savedResult != null || single.errorMessage != null) {
+                        current.copy(
+                            isDownloading = single.isDownloading,
+                            downloadProgress = single.progress,
+                            downloadEtaSeconds = single.etaSeconds,
+                            downloadStatusLine = single.statusLine,
+                            savedResult = single.savedResult ?: current.savedResult,
+                            errorMessage = single.errorMessage ?: current.errorMessage,
+                            showAuthPromptOnError = single.showAuthPromptOnError || current.showAuthPromptOnError,
+                        )
+                    } else {
+                        current.copy(
+                            isDownloading = false,
+                            downloadProgress = single.progress,
+                            downloadEtaSeconds = single.etaSeconds,
+                            downloadStatusLine = single.statusLine,
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     fun selectMode(mode: FetchWorkspaceMode) {
         _uiState.update { it.copy(mode = mode, batchNotice = null) }
@@ -243,8 +286,15 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
                     showInlineLyrics = false,
                 )
             }
+            val infoProcId = "clipper_single_info_${UUID.randomUUID()}"
+            activeInfoProcessId = infoProcId
             try {
-                val info = YoutubeDlMediaEngine.fetchMediaMetadata(getApplication(), rawUrl)
+                val info = YoutubeDlMediaEngine.fetchMediaMetadata(
+                    context = getApplication(),
+                    rawUrl = rawUrl,
+                    processId = infoProcId,
+                    timeoutMs = 28_000L,
+                )
                 _uiState.update {
                     it.copy(
                         isFetchingInfo = false,
@@ -610,6 +660,12 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun onSmartLinkAdCompleted() {
+        BackgroundDownloadCoordinator.onSmartLinkAdCompleted(getApplication())
+        AdMobManager.preloadRewardedAd()
+        AdMobManager.preloadStartIoInterstitialAd()
+    }
+
     fun startDownload(bypassAdGate: Boolean = false) {
         val current = _uiState.value
         val metadata = current.metadata
@@ -631,92 +687,34 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        activeJob?.cancel()
-        val processId = "clipper_dl_${UUID.randomUUID()}"
-        activeProcessId = processId
-
-        activeJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isDownloading = true,
-                    downloadProgress = -1f,
-                    downloadEtaSeconds = -1L,
-                    downloadStatusLine = "Initializing yt-dlp request...",
-                    errorMessage = null,
-                    showAuthPromptOnError = false,
-                    savedResult = null,
-                )
-            }
-            try {
-                val saved = YoutubeDlMediaEngine.downloadMediaToDownloads(
-                    context = getApplication(),
-                    originalUrl = url,
-                    quality = quality,
-                    titleHint = metadata?.title ?: "media_download",
-                    processId = processId,
-                    onProgress = { update ->
-                        _uiState.update {
-                            it.copy(
-                                downloadProgress = update.progressFraction,
-                                downloadEtaSeconds = update.etaSeconds,
-                                downloadStatusLine = update.statusLine,
-                            )
-                        }
-                    },
-                )
-                downloadAdGate.recordDistinctDownload(url)
-                if (downloadAdGate.isCycleFull()) {
-                    AdMobManager.preloadRewardedAd()
-                }
-                _uiState.update {
-                    it.copy(
-                        isDownloading = false,
-                        downloadProgress = 1f,
-                        downloadEtaSeconds = 0L,
-                        downloadStatusLine = "Saved to Downloads",
-                        savedResult = saved,
-                    )
-                }
-                com.example.core.assistant.AssistantWorkflowHub.onMediaDownloaded(
-                    context = getApplication(),
-                    title = metadata?.title ?: saved.displayName,
-                    sourceUrl = url,
-                    fileName = saved.displayName,
-                    locationLabel = saved.locationLabel,
-                    sizeBytes = saved.sizeBytes,
-                    isAudioOnly = quality.trackType == QualityTrackType.AUDIO,
-                    description = metadata?.description,
-                )
-            } catch (ce: CancellationException) {
-                _uiState.update {
-                    it.copy(
-                        isDownloading = false,
-                        downloadProgress = -1f,
-                        downloadStatusLine = "Download cancelled",
-                    )
-                }
-                throw ce
-            } catch (t: Throwable) {
-                val authNeeded = CookieSessionManager.isAuthOrRateLimitError(t.message)
-                _uiState.update {
-                    it.copy(
-                        isDownloading = false,
-                        downloadProgress = -1f,
-                        errorMessage = formatFriendlyError(t),
-                        showAuthPromptOnError = authNeeded,
-                    )
-                }
-            } finally {
-                if (activeProcessId == processId) activeProcessId = null
-            }
+        downloadAdGate.recordDistinctDownload(url)
+        if (downloadAdGate.isCycleFull()) {
+            AdMobManager.preloadRewardedAd()
         }
+
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                showAuthPromptOnError = false,
+                savedResult = null,
+            )
+        }
+        BackgroundDownloadCoordinator.clearSingleSavedBanner()
+        BackgroundDownloadCoordinator.startSingleBackgroundDownload(
+            context = getApplication(),
+            originalUrl = url,
+            quality = quality,
+            titleHint = metadata?.title ?: "clipper_video",
+            description = metadata?.description,
+        )
     }
 
     fun cancelActiveTask() {
-        activeProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
-        activeProcessId = null
+        activeInfoProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
+        activeInfoProcessId = null
         activeJob?.cancel()
         activeJob = null
+        BackgroundDownloadCoordinator.cancelSingleDownload()
         _uiState.update {
             it.copy(
                 isFetchingInfo = false,
@@ -844,26 +842,13 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val activeOrQueuedUrls = current.batchItems
-            .filter {
-                it.status == BatchItemStatus.QUEUED ||
-                    it.status == BatchItemStatus.FETCHING_INFO ||
-                    it.status == BatchItemStatus.DOWNLOADING
-            }
-            .map { it.sanitizedUrl }
-            .toSet()
+        val addedCount = BackgroundDownloadCoordinator.addUrlsToBatchQueue(
+            context = getApplication(),
+            urls = parsedUrls,
+            preset = current.batchPreset,
+        )
 
-        val newItems = parsedUrls
-            .filterNot { it in activeOrQueuedUrls }
-            .map { sanitized ->
-                BatchQueueItem(
-                    rawUrl = sanitized,
-                    sanitizedUrl = sanitized,
-                    preset = current.batchPreset,
-                )
-            }
-
-        if (newItems.isEmpty()) {
+        if (addedCount == 0) {
             _uiState.update {
                 it.copy(
                     batchUrlInput = "",
@@ -876,271 +861,41 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 batchUrlInput = "",
-                batchItems = it.batchItems + newItems,
                 batchNotice = null,
             )
         }
     }
 
     fun removeBatchItem(itemId: String) {
-        _uiState.update { state ->
-            state.copy(
-                batchItems = state.batchItems.filterNot { item ->
-                    item.id == itemId &&
-                        item.status != BatchItemStatus.FETCHING_INFO &&
-                        item.status != BatchItemStatus.DOWNLOADING
-                },
-            )
-        }
+        BackgroundDownloadCoordinator.removeBatchItem(getApplication(), itemId)
     }
 
     fun retryFailedBatchItems() {
-        if (_uiState.value.isBatchRunning) return
-        _uiState.update { state ->
-            state.copy(
-                batchItems = state.batchItems.map { item ->
-                    if (item.status == BatchItemStatus.FAILED || item.status == BatchItemStatus.CANCELLED) {
-                        item.copy(
-                            status = BatchItemStatus.QUEUED,
-                            progress = 0f,
-                            etaSeconds = -1L,
-                            statusDetail = "Waiting in queue",
-                            errorMessage = null,
-                            requiresAuth = false,
-                        )
-                    } else {
-                        item
-                    }
-                },
-                batchNotice = null,
-            )
-        }
+        BackgroundDownloadCoordinator.retryFailedBatchItems(getApplication())
+        _uiState.update { it.copy(batchNotice = null) }
     }
 
     fun clearCompletedBatchItems() {
-        if (_uiState.value.isBatchRunning) return
-        _uiState.update { state ->
-            state.copy(batchItems = state.batchItems.filterNot { it.status == BatchItemStatus.COMPLETED })
-        }
+        BackgroundDownloadCoordinator.clearCompletedBatchItems(getApplication())
     }
 
     fun clearAllBatchItems() {
-        if (_uiState.value.isBatchRunning) return
-        _uiState.update { it.copy(batchItems = emptyList(), batchNotice = null) }
+        BackgroundDownloadCoordinator.clearAllBatchItems(getApplication())
+        _uiState.update { it.copy(batchNotice = null) }
     }
 
     fun startBatchQueue(bypassAdGate: Boolean = false) {
         if (_uiState.value.isBatchRunning) return
-
-        // Promote any previously cancelled items back to QUEUED so pressing Start resumes them
-        _uiState.update { state ->
-            state.copy(
-                batchItems = state.batchItems.map { item ->
-                    if (item.status == BatchItemStatus.CANCELLED) {
-                        item.copy(
-                            status = BatchItemStatus.QUEUED,
-                            progress = 0f,
-                            etaSeconds = -1L,
-                            statusDetail = "Waiting in queue",
-                            errorMessage = null,
-                        )
-                    } else {
-                        item
-                    }
-                },
-                batchNotice = null,
-            )
-        }
-
-        val firstQueued = _uiState.value.batchItems.firstOrNull { it.status == BatchItemStatus.QUEUED } ?: return
-        if (!bypassAdGate && downloadAdGate.requiresRewardedAdFor(firstQueued.sanitizedUrl)) {
-            if (AdMobManager.isRewardedAdReady()) {
-                pendingRewardedAction = PendingDownloadAction.BATCH
-                _uiState.update { it.copy(showRewardedUnlockPrompt = true) }
-                return
-            } else {
-                AdMobManager.preloadRewardedAd()
-            }
-        }
-
-        activeBatchJob?.cancel()
-        activeBatchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBatchRunning = true) }
-            try {
-                while (isActive) {
-                    val nextItem = _uiState.value.batchItems.firstOrNull {
-                        it.status == BatchItemStatus.QUEUED
-                    } ?: break
-
-                    if (downloadAdGate.requiresRewardedAdFor(nextItem.sanitizedUrl)) {
-                        if (AdMobManager.isRewardedAdReady()) {
-                            pendingRewardedAction = PendingDownloadAction.BATCH
-                            _uiState.update { it.copy(showRewardedUnlockPrompt = true) }
-                            break
-                        } else {
-                            AdMobManager.preloadRewardedAd()
-                        }
-                    }
-
-                    updateBatchItem(nextItem.id) {
-                        it.copy(
-                            status = BatchItemStatus.FETCHING_INFO,
-                            progress = -1f,
-                            etaSeconds = -1L,
-                            statusDetail = "Fetching metadata...",
-                            errorMessage = null,
-                            requiresAuth = false,
-                        )
-                    }
-
-                    // Resolve title via getInfo first (falls back cleanly if direct stream URL)
-                    var resolvedTitle: String? = nextItem.title
-                    var authErrorFromInfo: Throwable? = null
-                    try {
-                        val info = YoutubeDlMediaEngine.fetchMediaMetadata(
-                            context = getApplication(),
-                            rawUrl = nextItem.sanitizedUrl,
-                        )
-                        resolvedTitle = info.title
-                    } catch (ce: CancellationException) {
-                        updateBatchItem(nextItem.id) {
-                            it.copy(status = BatchItemStatus.CANCELLED, statusDetail = "Stopped by user")
-                        }
-                        throw ce
-                    } catch (t: Throwable) {
-                        if (CookieSessionManager.isAuthOrRateLimitError(t.message)) {
-                            authErrorFromInfo = t
-                        }
-                    }
-
-                    if (authErrorFromInfo != null) {
-                        updateBatchItem(nextItem.id) {
-                            it.copy(
-                                status = BatchItemStatus.FAILED,
-                                progress = 0f,
-                                etaSeconds = -1L,
-                                statusDetail = "Authentication required",
-                                errorMessage = formatFriendlyError(authErrorFromInfo),
-                                requiresAuth = true,
-                            )
-                        }
-                        continue
-                    }
-
-                    val processId = "clipper_batch_${UUID.randomUUID()}"
-                    activeBatchProcessId = processId
-
-                    updateBatchItem(nextItem.id) {
-                        it.copy(
-                            title = resolvedTitle ?: it.title,
-                            status = BatchItemStatus.DOWNLOADING,
-                            progress = 0f,
-                            etaSeconds = -1L,
-                            statusDetail = "Starting download...",
-                        )
-                    }
-
-                    try {
-                        val quality = BatchQueueHelper.presetToQualityOption(nextItem.preset)
-                        val saved = YoutubeDlMediaEngine.downloadMediaToDownloads(
-                            context = getApplication(),
-                            originalUrl = nextItem.sanitizedUrl,
-                            quality = quality,
-                            titleHint = resolvedTitle ?: "clipper_batch",
-                            processId = processId,
-                            onProgress = { update ->
-                                updateBatchItem(nextItem.id) { currentItem ->
-                                    currentItem.copy(
-                                        progress = update.progressFraction,
-                                        etaSeconds = update.etaSeconds,
-                                        statusDetail = update.statusLine,
-                                    )
-                                }
-                            },
-                        )
-
-                        downloadAdGate.recordDistinctDownload(nextItem.sanitizedUrl)
-                        if (downloadAdGate.isCycleFull()) {
-                            AdMobManager.preloadRewardedAd()
-                        }
-
-                        updateBatchItem(nextItem.id) {
-                            it.copy(
-                                status = BatchItemStatus.COMPLETED,
-                                progress = 1f,
-                                etaSeconds = 0L,
-                                statusDetail = "Saved to Downloads",
-                                savedResult = saved,
-                                errorMessage = null,
-                                requiresAuth = false,
-                            )
-                        }
-                    } catch (ce: CancellationException) {
-                        updateBatchItem(nextItem.id) {
-                            it.copy(
-                                status = BatchItemStatus.CANCELLED,
-                                statusDetail = "Stopped by user",
-                            )
-                        }
-                        throw ce
-                    } catch (t: Throwable) {
-                        val authNeeded = CookieSessionManager.isAuthOrRateLimitError(t.message)
-                        updateBatchItem(nextItem.id) {
-                            it.copy(
-                                status = BatchItemStatus.FAILED,
-                                progress = 0f,
-                                etaSeconds = -1L,
-                                statusDetail = "Download failed",
-                                errorMessage = formatFriendlyError(t),
-                                requiresAuth = authNeeded,
-                            )
-                        }
-                    } finally {
-                        if (activeBatchProcessId == processId) activeBatchProcessId = null
-                    }
-                }
-            } finally {
-                activeBatchProcessId = null
-                _uiState.update { it.copy(isBatchRunning = false) }
-            }
-        }
+        _uiState.update { it.copy(batchNotice = null) }
+        BackgroundDownloadCoordinator.startBatchQueue(getApplication())
     }
 
     fun stopBatchQueue() {
-        activeBatchProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
-        activeBatchProcessId = null
-        activeBatchJob?.cancel()
-        activeBatchJob = null
-        _uiState.update { state ->
-            state.copy(
-                isBatchRunning = false,
-                batchItems = state.batchItems.map { item ->
-                    if (item.status == BatchItemStatus.FETCHING_INFO || item.status == BatchItemStatus.DOWNLOADING) {
-                        item.copy(
-                            status = BatchItemStatus.CANCELLED,
-                            statusDetail = "Stopped by user",
-                        )
-                    } else {
-                        item
-                    }
-                },
-            )
-        }
-    }
-
-    private fun updateBatchItem(itemId: String, transform: (BatchQueueItem) -> BatchQueueItem) {
-        _uiState.update { state ->
-            state.copy(
-                batchItems = state.batchItems.map { item ->
-                    if (item.id == itemId) transform(item) else item
-                },
-            )
-        }
+        BackgroundDownloadCoordinator.stopBatchQueue(getApplication())
     }
 
     override fun onCleared() {
-        activeProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
-        activeBatchProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
+        activeInfoProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         activeSongScanProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         stopInlineSongPreview()
         super.onCleared()

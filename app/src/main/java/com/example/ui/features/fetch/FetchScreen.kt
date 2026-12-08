@@ -1,11 +1,17 @@
 package com.example.ui.features.fetch
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -98,6 +104,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.core.ads.AdMobConfig
 import com.example.core.ads.AdMobManager
 import com.example.core.i18n.tr
 import com.example.core.media.FetchWorkspaceMode
@@ -107,6 +114,7 @@ import com.example.core.media.QualityTrackType
 import com.example.ui.components.AdaptiveBannerAdSlot
 import com.example.ui.components.ChoicePill
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SmartLinkAdDialog
 import com.example.ui.components.StudioCard
 import com.example.ui.components.TelemetryChip
 import com.example.ui.theme.ClipperCyan
@@ -151,6 +159,22 @@ fun FetchScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) viewModel.importLocalFile(uri)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { _ -> }
+
+    fun ensureNotificationPermissionForBackground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     Box(
@@ -255,11 +279,66 @@ fun FetchScreen(
                 }
 
                 if (state.batchItems.isNotEmpty()) {
+                    if (state.isBackgroundServiceActive || state.isBatchRunning) {
+                        item {
+                            StudioCard(
+                                containerColor = ClipperEmeraldSoft,
+                                borderColor = ClipperEmerald.copy(alpha = 0.35f),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Background Service Active • Safe to close app",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = InkObsidian,
+                                        )
+                                        Text(
+                                            text = "Downloads continue in background & save straight to Gallery until done or stopped.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkSlate,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, ClipperEmerald.copy(alpha = 0.45f)),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("fetch_battery_settings_button"),
+                                    ) {
+                                        Text(
+                                            text = "Battery",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ClipperEmerald,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         BatchGlobalProgressCard(
                             items = state.batchItems,
                             isRunning = state.isBatchRunning,
-                            onStartQueue = { viewModel.startBatchQueue() },
+                            onStartQueue = {
+                                ensureNotificationPermissionForBackground()
+                                viewModel.startBatchQueue()
+                            },
                             onStopQueue = viewModel::stopBatchQueue,
                             onRetryFailed = viewModel::retryFailedBatchItems,
                             onClearCompleted = viewModel::clearCompletedBatchItems,
@@ -752,7 +831,10 @@ fun FetchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Button(
-                                onClick = { viewModel.startDownload() },
+                                onClick = {
+                                    ensureNotificationPermissionForBackground()
+                                    viewModel.startDownload()
+                                },
                                 enabled = !state.isDownloading && state.selectedQuality != null,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -950,7 +1032,16 @@ fun FetchScreen(
         }
     }
 
-    // Minimal Opt-In Rewarded Video Prompt (triggered after every 2 distinct video downloads)
+    // Full-screen Smart Link Ad Break triggered automatically after every 3 completed downloads
+    if (state.showSmartLinkAdBreak) {
+        SmartLinkAdDialog(
+            adUrl = AdMobConfig.SMART_LINK_AD_URL,
+            completedDownloads = state.totalCompletedDownloads,
+            onContinue = viewModel::onSmartLinkAdCompleted,
+        )
+    }
+
+    // Minimal Opt-In Rewarded Video Prompt (triggered after every 3 distinct video downloads)
     if (state.showRewardedUnlockPrompt) {
         AlertDialog(
             onDismissRequest = viewModel::dismissRewardedUnlockPrompt,
@@ -965,7 +1056,7 @@ fun FetchScreen(
             },
             text = {
                 Text(
-                    text = "Watch a short video to unlock your next 2 downloads.",
+                    text = "Watch a short video to unlock your next 3 downloads.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = InkSlate,
                 )

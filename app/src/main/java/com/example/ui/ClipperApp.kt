@@ -1,18 +1,13 @@
 package com.example.ui
 
-import android.content.Intent
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,12 +19,9 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
@@ -42,8 +34,6 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Hd
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,7 +43,6 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -68,27 +57,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.R
-import com.example.core.ads.AdMobManager
 import com.example.core.deeplink.AppLinkPayload
 import com.example.core.i18n.AppLocalization
 import com.example.core.i18n.AppStrings
 import com.example.core.i18n.LocalAppLanguage
 import com.example.core.i18n.LocalAppStrings
-import com.example.core.i18n.tr
 import com.example.ui.components.ClipperTopBar
 import com.example.ui.features.assistant.LocalAssistantViewModel
 import com.example.ui.features.audio.AudioStemDenoiseViewModel
@@ -218,9 +199,7 @@ fun ClipperApp(
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
-    val context = LocalContext.current
     val startupState by startupViewModel.uiState.collectAsStateWithLifecycle()
-    val showPrivacyPopup by AdMobManager.showPrivacyConsentPopup.collectAsStateWithLifecycle()
     val activeStrings = AppLocalization.stringsFor(startupState.activeLanguage)
     val activeDirection = if (startupState.activeLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
@@ -292,139 +271,6 @@ fun ClipperApp(
                 }
             }
 
-            // Bottom-anchored Privacy Consent Popup (replaces Start.io's top-anchored popup)
-            AnimatedVisibility(
-                visible = showPrivacyPopup && startupState.gate != AppLaunchGate.LOADING,
-                enter = slideInVertically(tween(300)) { fullHeight -> fullHeight } + fadeIn(tween(250)),
-                exit = slideOutVertically(tween(240)) { fullHeight -> fullHeight } + fadeOut(tween(200)),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
-            ) {
-                BottomPrivacyConsentCard(
-                    onAgree = { AdMobManager.submitPrivacyConsent(context, agreed = true) },
-                    onDisagree = { AdMobManager.submitPrivacyConsent(context, agreed = false) },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BottomPrivacyConsentCard(
-    onAgree: () -> Unit,
-    onDisagree: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = StudioWhite,
-            shadowElevation = 18.dp,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, StudioBorder),
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 520.dp)
-                .testTag("bottom_privacy_consent_sheet"),
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.clipper_logo),
-                        contentDescription = "Clipper logo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = tr("We care about your privacy"),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = InkObsidian,
-                        )
-                        Text(
-                            text = tr("Privacy Policy"),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                textDecoration = TextDecoration.Underline,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = ClipperIndigo,
-                            modifier = Modifier.clickable {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("https://www.start.io/policy/privacy-policy/"),
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                            },
-                        )
-                    }
-                }
-
-                Text(
-                    text = tr("Start.io Services are embedded in this App. To help support the App and show relevant content & ads, Start.io may collect device and network signals when you agree."),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = InkSlate,
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedButton(
-                        onClick = onDisagree,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, StudioBorder),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("privacy_disagree_button"),
-                    ) {
-                        Text(
-                            text = tr("Disagree"),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = InkSlate,
-                        )
-                    }
-                    Button(
-                        onClick = onAgree,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF4285F4),
-                            contentColor = Color.White,
-                        ),
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("privacy_agree_button"),
-                    ) {
-                        Text(
-                            text = tr("Agree"),
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                            ),
-                        )
-                    }
-                }
-            }
         }
     }
 }

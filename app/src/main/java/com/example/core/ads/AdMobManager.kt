@@ -34,15 +34,6 @@ import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Thread-safe dual-network manager for Google Mobile Ads Next-Gen SDK + Start.io (`210676642`) + Privacy Consent.
- *
- * - Separates `_isSdkInitialized` (strictly for Google Mobile Ads Next-Gen SDK completion) from
- *   `_isStartIoInitialized` so `AdView` / `AdSize` is never invoked before `MobileAds.initialize` finishes.
- * - Manages a bottom-anchored privacy consent popup state (`showPrivacyConsentPopup`) instead of Start.io's
- *   top-of-screen native dialog.
- * - Preloads and reloads Rewarded Ads across both AdMob and Start.io Rewarded Video with automatic waterfall fallback.
- */
 object AdMobManager {
     private const val TAG = "ClipperAds"
     private const val PRIVACY_PREFS_NAME = "clipper_ad_privacy_prefs"
@@ -56,6 +47,7 @@ object AdMobManager {
     private val startIoInitStarted = AtomicBoolean(false)
     private val isLoadingRewarded = AtomicBoolean(false)
     private val isLoadingStartIoRewarded = AtomicBoolean(false)
+    private val isLoadingStartIoInterstitial = AtomicBoolean(false)
 
     private val _isSdkInitialized = MutableStateFlow(false)
     val isSdkInitialized: StateFlow<Boolean> = _isSdkInitialized.asStateFlow()
@@ -66,6 +58,9 @@ object AdMobManager {
     private val _showPrivacyConsentPopup = MutableStateFlow(false)
     val showPrivacyConsentPopup: StateFlow<Boolean> = _showPrivacyConsentPopup.asStateFlow()
 
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
     @Volatile
     private var preloadedRewardedAd: RewardedAd? = null
 
@@ -74,6 +69,12 @@ object AdMobManager {
 
     @Volatile
     private var isStartIoRewardedReady: Boolean = false
+
+    @Volatile
+    private var preloadedStartIoInterstitialAd: StartAppAd? = null
+
+    @Volatile
+    private var isStartIoInterstitialReady: Boolean = false
 
     @Volatile
     private var rewardedRetryAttempt: Int = 0
@@ -89,10 +90,23 @@ object AdMobManager {
         return fp.equals("robolectric", ignoreCase = true)
     }
 
-    /**
-     * Records the user's choice from the bottom-anchored privacy consent sheet and forwards
-     * the GDPR/PAS flag to Start.io (`StartAppSDK.setUserConsent`).
-     */
+    fun onActivityResumed(activity: Activity) {
+        appContextRef = activity.applicationContext
+        activityRef = WeakReference(activity)
+        _isAppInForeground.value = true
+    }
+
+    fun onActivityPaused(activity: Activity) {
+        if (activityRef?.get() === activity) {
+            _isAppInForeground.value = false
+        }
+    }
+
+    fun currentForegroundActivity(): Activity? {
+        val act = activityRef?.get() ?: return null
+        return if (!act.isFinishing && !act.isDestroyed && _isAppInForeground.value) act else null
+    }
+
     fun submitPrivacyConsent(context: Context, agreed: Boolean) {
         val appContext = context.applicationContext
         runCatching {
@@ -106,31 +120,23 @@ object AdMobManager {
         updateStartIoUserConsent(appContext, agreed)
     }
 
-    /**
-     * Entry point called from MainActivity.onCreate().
-     * Configures Start.io SDK (`210676642`) with GDPR/CCPA flags and requests UMP consent for Google Mobile Ads.
-     */
     fun requestConsentAndInitialize(activity: Activity) {
         if (isTestRuntime()) return
         appContextRef = activity.applicationContext
         activityRef = WeakReference(activity)
+        _showPrivacyConsentPopup.value = false
 
         val prefs = runCatching {
             activity.applicationContext.getSharedPreferences(PRIVACY_PREFS_NAME, Context.MODE_PRIVATE)
         }.getOrNull()
-        val hasAnsweredPas = prefs?.getBoolean(KEY_PAS_ANSWERED, false) ?: false
         val savedPasGranted = prefs?.getBoolean(KEY_PAS_GRANTED, true) ?: true
 
-        if (!hasAnsweredPas) {
-            _showPrivacyConsentPopup.value = true
-        }
-
-        // Initialize Start.io (StartApp) In-App SDK on main thread
         initializeStartIoSdk(activity.applicationContext, personalizedConsent = savedPasGranted)
 
         if (_isSdkInitialized.value) {
             preloadRewardedAd()
             preloadStartIoRewardedAd()
+            preloadStartIoInterstitialAd()
             return
         }
 
@@ -185,21 +191,20 @@ object AdMobManager {
         }
     }
 
-    /**
-     * Initializes Start.io In-App Ads SDK (`210676642`):
-     * - Disables intrusive auto-splash and return ads so Clipper's startup flow is never hijacked.
-     * - Enables Start.io test ads automatically in Debug builds (`StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG)`).
-     * - Configures GDPR PAS consent and CCPA `IABUSPrivacy_String` ("1YNN").
-     * - NOTE: Never sets `_isSdkInitialized` here — `_isSdkInitialized` belongs strictly to Google Mobile Ads!
-     */
     private fun initializeStartIoSdk(appContext: Context, personalizedConsent: Boolean) {
         if (isTestRuntime()) return
         if (!startIoInitStarted.compareAndSet(false, true)) return
 
         runOnMain {
             runCatching {
+                StartAppSDK.init(
+                    appContext,
+                    AdMobConfig.STARTIO_APP_ID,
+                    AdMobConfig.STARTIO_RETURN_ADS_ENABLED,
+                )
                 StartAppAd.disableSplash()
                 StartAppAd.disableAutoInterstitial()
+                StartAppSDK.enableReturnAds(AdMobConfig.STARTIO_RETURN_ADS_ENABLED)
                 StartAppSDK.setTestAdsEnabled(BuildConfig.DEBUG)
                 updateStartIoUserConsent(appContext, personalizedConsent)
                 StartAppSDK.getExtras(appContext)
@@ -213,6 +218,7 @@ object AdMobManager {
                 )
                 _isStartIoInitialized.value = true
                 preloadStartIoRewardedAd()
+                preloadStartIoInterstitialAd()
             }.onFailure { err ->
                 Log.w(TAG, "Start.io SDK init warning: ${err.message}")
                 startIoInitStarted.set(false)
@@ -245,6 +251,7 @@ object AdMobManager {
                         _isSdkInitialized.value = true
                         preloadRewardedAd()
                         preloadStartIoRewardedAd()
+                        preloadStartIoInterstitialAd()
                     }
                 }
             }.onFailure { err ->
@@ -256,12 +263,13 @@ object AdMobManager {
 
     fun isRewardedAdReady(): Boolean = preloadedRewardedAd != null || isStartIoRewardedReady
 
-    /**
-     * Silently preloads the next Google AdMob Rewarded Ad in the background once GMA SDK is initialized.
-     */
+    fun isStartIoInterstitialReady(): Boolean =
+        isStartIoInterstitialReady && preloadedStartIoInterstitialAd != null
+
     fun preloadRewardedAd() {
         if (isTestRuntime()) return
         preloadStartIoRewardedAd()
+        preloadStartIoInterstitialAd()
         if (!_isSdkInitialized.value) return
         if (preloadedRewardedAd != null) return
         if (!isLoadingRewarded.compareAndSet(false, true)) return
@@ -291,9 +299,6 @@ object AdMobManager {
         }
     }
 
-    /**
-     * Silently preloads a Start.io Rewarded Video ad (`AdMode.REWARDED_VIDEO`) as primary fallback.
-     */
     fun preloadStartIoRewardedAd() {
         if (isTestRuntime()) return
         val ctx = activityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
@@ -330,6 +335,96 @@ object AdMobManager {
         }
     }
 
+    fun preloadStartIoInterstitialAd() {
+        if (isTestRuntime()) return
+        val ctx = activityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+            ?: appContextRef
+            ?: return
+        if (!_isStartIoInitialized.value) return
+        if (isStartIoInterstitialReady && preloadedStartIoInterstitialAd != null) return
+        if (!isLoadingStartIoInterstitial.compareAndSet(false, true)) return
+
+        runOnMain {
+            runCatching {
+                val startAppAd = StartAppAd(ctx)
+                startAppAd.loadAd(
+                    StartAppAd.AdMode.AUTOMATIC,
+                    object : AdEventListener {
+                        override fun onReceiveAd(ad: Ad) {
+                            preloadedStartIoInterstitialAd = startAppAd
+                            isStartIoInterstitialReady = true
+                            isLoadingStartIoInterstitial.set(false)
+                        }
+
+                        override fun onFailedToReceiveAd(ad: Ad?) {
+                            Log.w(TAG, "Start.io Interstitial failed to load: ${ad?.errorMessage}")
+                            preloadedStartIoInterstitialAd = null
+                            isStartIoInterstitialReady = false
+                            isLoadingStartIoInterstitial.set(false)
+                        }
+                    },
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Start.io preloadInterstitial exception: ${err.message}")
+                isLoadingStartIoInterstitial.set(false)
+            }
+        }
+    }
+
+    fun showStartIoInterstitial(
+        activity: Activity,
+        onComplete: () -> Unit,
+    ) {
+        if (isTestRuntime() || activity.isFinishing || activity.isDestroyed) {
+            runOnMain(onComplete)
+            return
+        }
+        val ad = preloadedStartIoInterstitialAd
+        if (ad == null || !isStartIoInterstitialReady) {
+            preloadStartIoInterstitialAd()
+            runOnMain(onComplete)
+            return
+        }
+
+        preloadedStartIoInterstitialAd = null
+        isStartIoInterstitialReady = false
+        val settled = AtomicBoolean(false)
+
+        runOnMain {
+            runCatching {
+                val shown = ad.showAd(object : AdDisplayListener {
+                    override fun adHidden(ad: Ad?) {
+                        preloadStartIoInterstitialAd()
+                        if (settled.compareAndSet(false, true)) {
+                            runOnMain(onComplete)
+                        }
+                    }
+
+                    override fun adDisplayed(ad: Ad?) = Unit
+
+                    override fun adClicked(ad: Ad?) = Unit
+
+                    override fun adNotDisplayed(ad: Ad?) {
+                        preloadStartIoInterstitialAd()
+                        if (settled.compareAndSet(false, true)) {
+                            runOnMain(onComplete)
+                        }
+                    }
+                })
+                if (!shown && settled.compareAndSet(false, true)) {
+                    preloadStartIoInterstitialAd()
+                    onComplete()
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Start.io interstitial showAd exception: ${err.message}")
+                preloadStartIoInterstitialAd()
+                if (settled.compareAndSet(false, true)) {
+                    onComplete()
+                }
+            }
+        }
+    }
+
     private fun scheduleRewardedReloadWithBackoff() {
         val attempt = (++rewardedRetryAttempt).coerceAtMost(4)
         val delayMs = (15_000L shl (attempt - 1)).coerceAtMost(120_000L)
@@ -339,12 +434,6 @@ object AdMobManager {
         }
     }
 
-    /**
-     * Displays a preloaded Rewarded Ad (Google AdMob first, falling back automatically to Start.io Rewarded Video).
-     *
-     * All callbacks ([onRewardEarned], [onClosedWithoutReward], [onUnavailable]) are guaranteed
-     * to execute on the Android Main thread and at most once per call.
-     */
     fun showRewardedAd(
         activity: Activity,
         onRewardEarned: () -> Unit,
@@ -357,66 +446,30 @@ object AdMobManager {
         }
         activityRef = WeakReference(activity)
 
-        val admobAd = preloadedRewardedAd
-        if (admobAd != null) {
-            preloadedRewardedAd = null
-            val rewardEarned = AtomicBoolean(false)
-            val settled = AtomicBoolean(false)
-
-            admobAd.adEventCallback = object : RewardedAdEventCallback {
-                override fun onAdDismissedFullScreenContent() {
-                    preloadRewardedAd()
-                    if (settled.compareAndSet(false, true)) {
-                        if (rewardEarned.get()) {
-                            runOnMain(onRewardEarned)
-                        } else {
-                            runOnMain(onClosedWithoutReward)
-                        }
-                    }
-                }
-
-                override fun onAdFailedToShowFullScreenContent(fullScreenContentError: FullScreenContentError) {
-                    Log.w(TAG, "AdMob Rewarded ad failed to show: ${fullScreenContentError.message}")
-                    preloadRewardedAd()
-                    if (settled.compareAndSet(false, true)) {
-                        showStartIoRewardedFallback(activity, onRewardEarned, onClosedWithoutReward, onUnavailable)
-                    }
-                }
-            }
-
-            runOnMain {
-                runCatching {
-                    admobAd.show(activity) { _ ->
-                        rewardEarned.set(true)
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "RewardedAd.show exception: ${err.message}")
-                    preloadRewardedAd()
-                    if (settled.compareAndSet(false, true)) {
-                        showStartIoRewardedFallback(activity, onRewardEarned, onClosedWithoutReward, onUnavailable)
-                    }
-                }
-            }
+        val startIoAd = preloadedStartIoRewardedAd
+        if (startIoAd != null && isStartIoRewardedReady) {
+            showStartIoRewarded(
+                activity = activity,
+                startIoAd = startIoAd,
+                onRewardEarned = onRewardEarned,
+                onClosedWithoutReward = onClosedWithoutReward,
+                onUnavailable = {
+                    showAdMobRewardedFallback(activity, onRewardEarned, onClosedWithoutReward, onUnavailable)
+                },
+            )
             return
         }
 
-        showStartIoRewardedFallback(activity, onRewardEarned, onClosedWithoutReward, onUnavailable)
+        showAdMobRewardedFallback(activity, onRewardEarned, onClosedWithoutReward, onUnavailable)
     }
 
-    private fun showStartIoRewardedFallback(
+    private fun showStartIoRewarded(
         activity: Activity,
+        startIoAd: StartAppAd,
         onRewardEarned: () -> Unit,
         onClosedWithoutReward: () -> Unit,
         onUnavailable: () -> Unit,
     ) {
-        val startIoAd = preloadedStartIoRewardedAd
-        if (startIoAd == null || !isStartIoRewardedReady) {
-            preloadRewardedAd()
-            preloadStartIoRewardedAd()
-            runOnMain(onUnavailable)
-            return
-        }
-
         preloadedStartIoRewardedAd = null
         isStartIoRewardedReady = false
         val rewardEarned = AtomicBoolean(false)
@@ -459,6 +512,60 @@ object AdMobManager {
                 preloadStartIoRewardedAd()
                 if (settled.compareAndSet(false, true)) {
                     onUnavailable()
+                }
+            }
+        }
+    }
+
+    private fun showAdMobRewardedFallback(
+        activity: Activity,
+        onRewardEarned: () -> Unit,
+        onClosedWithoutReward: () -> Unit,
+        onUnavailable: () -> Unit,
+    ) {
+        val admobAd = preloadedRewardedAd
+        if (admobAd == null) {
+            preloadRewardedAd()
+            preloadStartIoRewardedAd()
+            runOnMain(onUnavailable)
+            return
+        }
+
+        preloadedRewardedAd = null
+        val rewardEarned = AtomicBoolean(false)
+        val settled = AtomicBoolean(false)
+
+        admobAd.adEventCallback = object : RewardedAdEventCallback {
+            override fun onAdDismissedFullScreenContent() {
+                preloadRewardedAd()
+                if (settled.compareAndSet(false, true)) {
+                    if (rewardEarned.get()) {
+                        runOnMain(onRewardEarned)
+                    } else {
+                        runOnMain(onClosedWithoutReward)
+                    }
+                }
+            }
+
+            override fun onAdFailedToShowFullScreenContent(fullScreenContentError: FullScreenContentError) {
+                Log.w(TAG, "AdMob Rewarded ad failed to show: ${fullScreenContentError.message}")
+                preloadRewardedAd()
+                if (settled.compareAndSet(false, true)) {
+                    runOnMain(onUnavailable)
+                }
+            }
+        }
+
+        runOnMain {
+            runCatching {
+                admobAd.show(activity) { _ ->
+                    rewardEarned.set(true)
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "RewardedAd.show exception: ${err.message}")
+                preloadRewardedAd()
+                if (settled.compareAndSet(false, true)) {
+                    runOnMain(onUnavailable)
                 }
             }
         }

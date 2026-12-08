@@ -28,8 +28,11 @@ object AdMobConfig {
     const val STARTIO_IS_CHILD_DIRECTED: Boolean = false
     const val STARTIO_US_PRIVACY_STRING: String = "1YNN"
 
-    /** Number of distinct social media video URLs a user can download before the Rewarded Ad gate triggers. */
-    const val DOWNLOADS_PER_REWARDED_AD: Int = 2
+    /** Number of completed downloads before the Smart Link / interstitial ad break plays. */
+    const val DOWNLOADS_PER_REWARDED_AD: Int = 3
+
+    /** Smart Link ad URL displayed in between every 3 completed downloads. */
+    const val SMART_LINK_AD_URL: String = "https://auctionr.org/4/24bd977b76d20b881f5e7a4470213c59"
 
     /** Authorized seller lines from Start.io portal (`app-ads.txt`). */
     val STARTIO_APP_ADS_TXT_LINES: List<String> = listOf(

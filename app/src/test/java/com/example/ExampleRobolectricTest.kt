@@ -1358,6 +1358,70 @@ class ExampleRobolectricTest {
             onWebCrawl = true,
         )
     }
+
+    @Test
+    fun startupUi_hasNoBottomPrivacyPopup() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.core.media.BackgroundDownloadCoordinator.resetForTests(ctx)
+
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(
+            0,
+            composeTestRule.onAllNodes(hasTestTag("bottom_privacy_consent_sheet")).fetchSemanticsNodes().size,
+        )
+        org.junit.Assert.assertFalse(com.example.core.ads.AdMobManager.showPrivacyConsentPopup.value)
+    }
+
+    @Test
+    fun backgroundDownloadCoordinator_triggersSmartLinkEveryThreeDownloadsAndPersistsQueue() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        com.example.core.media.BackgroundDownloadCoordinator.resetForTests(ctx)
+
+        assertEquals("210676642", com.example.core.ads.AdMobConfig.STARTIO_APP_ID)
+        assertEquals(
+            "https://auctionr.org/4/24bd977b76d20b881f5e7a4470213c59",
+            com.example.core.ads.AdMobConfig.SMART_LINK_AD_URL,
+        )
+        assertEquals(3, com.example.core.ads.AdMobConfig.DOWNLOADS_PER_REWARDED_AD)
+
+        // Downloads #1 and #2 do not trigger the Smart Link break
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.batchState.value.pendingSmartLinkAdBreak)
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.batchState.value.pendingSmartLinkAdBreak)
+
+        // Download #3 triggers the Smart Link ad break!
+        org.junit.Assert.assertTrue(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        org.junit.Assert.assertTrue(com.example.core.media.BackgroundDownloadCoordinator.batchState.value.pendingSmartLinkAdBreak)
+
+        // Completing the Smart Link ad clears the pending break cleanly
+        com.example.core.media.BackgroundDownloadCoordinator.onSmartLinkAdCompleted(ctx)
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.batchState.value.pendingSmartLinkAdBreak)
+
+        // Downloads #4 and #5 don't trigger; #6 triggers again!
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        org.junit.Assert.assertFalse(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        org.junit.Assert.assertTrue(com.example.core.media.BackgroundDownloadCoordinator.recordCompletedDownload(ctx))
+        com.example.core.media.BackgroundDownloadCoordinator.onSmartLinkAdCompleted(ctx)
+
+        // Verify disk persistence & queue recovery
+        val added = com.example.core.media.BackgroundDownloadCoordinator.addUrlsToBatchQueue(
+            context = ctx,
+            urls = listOf("https://youtu.be/_c2e1Ncl3Sc", "https://example.com/clip2.mp4"),
+            preset = com.example.core.media.BatchQualityPreset.BEST_MP4,
+        )
+        assertEquals(2, added)
+        val persisted = com.example.core.media.BackgroundDownloadCoordinator.loadQueueFromDisk(ctx)
+        assertEquals(2, persisted.size)
+        assertEquals("https://youtu.be/_c2e1Ncl3Sc", persisted[0].sanitizedUrl)
+
+        com.example.core.media.BackgroundDownloadCoordinator.resetForTests(ctx)
+    }
 }
 
 

@@ -186,11 +186,18 @@ object AssistantWorkflowHub {
             persistConfig(context)
             Result.success(spec)
         } catch (t: Throwable) {
+            var root: Throwable = t
+            while (root.cause != null && root.cause !== root) {
+                root = root.cause!!
+            }
+            val msg = t.message?.takeIf { it.isNotBlank() && it != "ai.onnxruntime.OrtEnvironment" }
+                ?: root.message?.takeIf { it.isNotBlank() }
+                ?: "Failed to activate ${spec.title} (${root.javaClass.simpleName})."
             _state.update {
                 it.copy(
                     isBusy = false,
                     busyStage = "",
-                    lastError = t.message ?: "Failed to activate ${spec.title}.",
+                    lastError = msg,
                 )
             }
             Result.failure(t)

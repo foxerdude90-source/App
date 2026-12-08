@@ -82,7 +82,19 @@ object OnnxLocalModelRuntime {
             val tokFile = File(dir, "tokenizer.json")
             require(tokFile.isFile) { "Missing tokenizer.json for ${spec.title}." }
 
-            val env = OrtEnvironment.getEnvironment()
+            val env = try {
+                runCatching { System.loadLibrary("onnxruntime") }
+                OrtEnvironment.getEnvironment()
+            } catch (t: Throwable) {
+                var root: Throwable = t
+                while (root.cause != null && root.cause !== root) {
+                    root = root.cause!!
+                }
+                throw IllegalStateException(
+                    "ONNX Runtime failed to initialize: ${root.javaClass.simpleName}: ${root.message ?: "native library error"}",
+                    t,
+                )
+            }
             val opts = OrtSession.SessionOptions().apply {
                 val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
                 setIntraOpNumThreads(cores)

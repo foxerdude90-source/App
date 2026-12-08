@@ -1054,7 +1054,11 @@ class ClipperCoreMathTests {
         assertEquals("ca-app-pub-4337805257173857~7317144311", com.example.core.ads.AdMobConfig.APP_ID)
         assertEquals("ca-app-pub-4337805257173857/8085807211", com.example.core.ads.AdMobConfig.PROD_BANNER_AD_UNIT_ID)
         assertEquals("ca-app-pub-4337805257173857/9945683791", com.example.core.ads.AdMobConfig.PROD_REWARDED_AD_UNIT_ID)
-        assertEquals(2, com.example.core.ads.AdMobConfig.DOWNLOADS_PER_REWARDED_AD)
+        assertEquals(3, com.example.core.ads.AdMobConfig.DOWNLOADS_PER_REWARDED_AD)
+        assertEquals(
+            "https://auctionr.org/4/24bd977b76d20b881f5e7a4470213c59",
+            com.example.core.ads.AdMobConfig.SMART_LINK_AD_URL,
+        )
 
         var persisted = emptySet<String>()
         val tracker = com.example.core.ads.DownloadAdGateTracker(
