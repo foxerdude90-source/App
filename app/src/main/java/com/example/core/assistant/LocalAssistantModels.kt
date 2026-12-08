@@ -100,14 +100,24 @@ data class AssistantMessage(
 enum class LocalLlmBackend(val label: String, val defaultEndpoint: String) {
     DETERMINISTIC_ONLY("Deterministic Offline (Zero-Hallucination)", ""),
     OLLAMA_LOCAL("Ollama Local Server (127.0.0.1:11434)", "http://127.0.0.1:11434"),
-    LLAMA_CPP_LOCAL("llama.cpp / LM Studio (127.0.0.1:8080)", "http://127.0.0.1:8080"),
+    LLAMA_CPP_LOCAL("llama.cpp / GGUF Server (127.0.0.1:8080)", "http://127.0.0.1:8080"),
+    VLLM_LOCAL("vLLM High-Throughput Server (127.0.0.1:8000)", "http://127.0.0.1:8000"),
 }
+
+data class OpenClawTaskStep(
+    val index: Int,
+    val title: String,
+    val toolName: String,
+    val completed: Boolean = false,
+    val output: String = "",
+)
 
 data class LocalLlmConfig(
     val backend: LocalLlmBackend = LocalLlmBackend.DETERMINISTIC_ONLY,
     val endpointUrl: String = "http://127.0.0.1:11434",
     val selectedModel: String = "qwen2.5:3b",
-    val discoveredModels: List<String> = listOf("qwen2.5:3b", "llama3.2:3b", "phi3.5:mini", "gemma2:2b"),
+    val discoveredModels: List<String> = listOf("qwen2.5:3b", "llama3.2:3b", "phi3.5:mini", "gemma2:2b", "Qwen/Qwen2.5-3B-Instruct"),
     val isReachable: Boolean = false,
     val statusDetail: String = "100% on-device deterministic mode active. No cloud calls.",
 )
+

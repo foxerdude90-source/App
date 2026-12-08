@@ -26,13 +26,39 @@ enum class CutoutBackgroundStyle(
     val label: String,
     val primaryColor: Int,
     val secondaryColor: Int? = null,
+    val tertiaryColor: Int? = null,
+    val category: CutoutBackdropCategory = CutoutBackdropCategory.SOLIDS,
 ) {
-    TRANSPARENT("transparent", "Transparent", Color.TRANSPARENT),
-    PURE_WHITE("white", "White", 0xFFFFFFFF.toInt()),
-    OBSIDIAN("obsidian", "Obsidian", 0xFF0F172A.toInt()),
-    STUDIO_CYAN("cyan", "Cyan", 0xFFECFEFF.toInt()),
-    AURORA_GRADIENT("aurora", "Aurora", 0xFF06B6D4.toInt(), 0xFFC026D3.toInt()),
-    INDIGO_MIST("indigo", "Indigo", 0xFFEEF2FF.toInt(), 0xFFE0E7FF.toInt()),
+    TRANSPARENT("transparent", "Transparent", Color.TRANSPARENT, category = CutoutBackdropCategory.SPECIAL),
+    BLURRED_ORIGINAL("blur_bg", "Blur BG", 0xFF64748B.toInt(), 0xFFCBD5E1.toInt(), category = CutoutBackdropCategory.SPECIAL),
+    CUSTOM_PHOTO("photo_bg", "Photo BG", 0xFF0EA5E9.toInt(), 0xFF6366F1.toInt(), category = CutoutBackdropCategory.SPECIAL),
+    CUSTOM_COLOR("custom_hex", "Custom Hex", 0xFF6366F1.toInt(), category = CutoutBackdropCategory.SPECIAL),
+
+    // Studio Solids
+    PURE_WHITE("white", "White", 0xFFFFFFFF.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    WARM_CREAM("cream", "Cream", 0xFFFFFBEB.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    STUDIO_GRAY("gray", "Studio Gray", 0xFFE2E8F0.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    OBSIDIAN("obsidian", "Obsidian", 0xFF0F172A.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    CHARCOAL("charcoal", "Charcoal", 0xFF1E293B.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    STUDIO_CYAN("cyan", "Cyan", 0xFFECFEFF.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    BLUSH_PINK("blush", "Blush", 0xFFFCE7F3.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    COBALT("cobalt", "Cobalt", 0xFF2563EB.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    EMERALD("emerald", "Emerald", 0xFF059669.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    CRIMSON("crimson", "Crimson", 0xFFDC2626.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    AMBER_GOLD("gold", "Amber", 0xFFF59E0B.toInt(), category = CutoutBackdropCategory.SOLIDS),
+    CHROMA_GREEN("chroma", "Green Screen", 0xFF00B140.toInt(), category = CutoutBackdropCategory.SOLIDS),
+
+    // Pro Gradients
+    AURORA_GRADIENT("aurora", "Aurora", 0xFF06B6D4.toInt(), 0xFFC026D3.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    INDIGO_MIST("indigo", "Indigo", 0xFFEEF2FF.toInt(), 0xFFE0E7FF.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    SUNSET_GLOW("sunset", "Sunset", 0xFFF97316.toInt(), 0xFFEC4899.toInt(), 0xFF8B5CF6.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    OCEAN_WAVE("ocean", "Ocean", 0xFF0284C7.toInt(), 0xFF06B6D4.toInt(), 0xFF14B8A6.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    NEON_CYBER("cyber", "Neon Cyber", 0xFF7C3AED.toInt(), 0xFFEC4899.toInt(), 0xFF06B6D4.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    ROSE_GOLD("rosegold", "Rose Gold", 0xFFFDA4AF.toInt(), 0xFFFDE68A.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    MINT_FROST("mint", "Mint Frost", 0xFF10B981.toInt(), 0xFFA7F3D0.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    ROYAL_DUSK("royal", "Royal Dusk", 0xFF1E1B4B.toInt(), 0xFF4338CA.toInt(), 0xFF7C3AED.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    STUDIO_VELVET("velvet", "Velvet", 0xFF0F172A.toInt(), 0xFF334155.toInt(), category = CutoutBackdropCategory.GRADIENTS),
+    PEACH_CREAM("peach", "Peach", 0xFFFFEDD5.toInt(), 0xFFFECDD3.toInt(), category = CutoutBackdropCategory.GRADIENTS),
 }
 
 enum class LassoMode {

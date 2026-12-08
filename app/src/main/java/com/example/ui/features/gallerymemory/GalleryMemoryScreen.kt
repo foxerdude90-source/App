@@ -1,5 +1,6 @@
 package com.example.ui.features.gallerymemory
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -11,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,16 +27,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,12 +58,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +76,7 @@ import coil.compose.AsyncImage
 import com.example.core.gallerymemory.IndexedImageMemory
 import com.example.core.gallerymemory.MemoryCollection
 import com.example.core.gallerymemory.MemorySearchHit
+import com.example.core.storage.DevicePermissionsHelper
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
 import com.example.ui.theme.ClipperEmerald
@@ -87,6 +98,13 @@ fun GalleryMemoryScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    val photoPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.onPhotoPermissionResult(autoScanIfGranted = true)
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(50),
@@ -94,10 +112,22 @@ fun GalleryMemoryScreen(
         if (uris.isNotEmpty()) viewModel.scanPickedImages(uris)
     }
 
+    val quickSingleOcrPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.scanSinglePhotoAndInspect(uri)
+    }
+
     val folderPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri ->
         if (treeUri != null) viewModel.scanGalleryFolder(treeUri)
+    }
+
+    val albumFilterOptions = remember(state.discoveredAlbums, state.indexedMemories) {
+        val fromGallery = state.discoveredAlbums.map { it.albumName }
+        val fromIndex = state.indexedMemories.map { it.folderName }
+        listOf("All") + (fromGallery + fromIndex).distinct().filter { it.isNotBlank() }
     }
 
     Column(
@@ -111,9 +141,10 @@ fun GalleryMemoryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Gallery & Photos Access Verification Card
+            // Automatic Gallery & Photos Runtime Permission Card
             item {
-                val hasVerified = state.connectedFolders.isNotEmpty()
+                val hasAutoAccess = state.hasPhotoPermission
+                val hasVerified = hasAutoAccess || state.connectedFolders.isNotEmpty()
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = StudioWhite,
@@ -145,7 +176,7 @@ fun GalleryMemoryScreen(
                                     tint = if (hasVerified) ClipperEmerald else ClipperAmber,
                                 )
                                 Text(
-                                    text = "Photos & Gallery Access Verification",
+                                    text = "Photos & Gallery Auto-Access",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = InkObsidian,
                                 )
@@ -155,7 +186,11 @@ fun GalleryMemoryScreen(
                                 shape = RoundedCornerShape(999.dp),
                             ) {
                                 Text(
-                                    text = if (hasVerified) "VERIFIED (${state.connectedFolders.size})" else "VERIFY PHOTOS",
+                                    text = when {
+                                        hasAutoAccess -> "AUTO (${state.deviceGalleryPhotos.size})"
+                                        state.connectedFolders.isNotEmpty() -> "FOLDERS (${state.connectedFolders.size})"
+                                        else -> "ALLOW PHOTOS"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (hasVerified) ClipperEmerald else ClipperAmber,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -164,10 +199,10 @@ fun GalleryMemoryScreen(
                         }
 
                         Text(
-                            text = if (hasVerified) {
-                                "Verified gallery folders persist across restarts. Tap Re-Scan All anytime to OCR-index new screenshots & photos offline."
+                            text = if (hasAutoAccess) {
+                                "Gallery Photos permission granted! Auto-detected ${state.deviceGalleryPhotos.size} photo(s) across ${state.discoveredAlbums.size} album(s). Tap Scan Screenshots or Scan All Gallery to extract searchable text offline."
                             } else {
-                                "Grant folder access to DCIM, Pictures, or Screenshots to scan all photos automatically on-device, or use Pick Images below for single picks."
+                                "Allow Photos permission so Clipper automatically fetches your Screenshots, Camera, and Gallery albums for on-device ML Kit OCR — no manual folder picking needed."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = InkSlate,
@@ -178,57 +213,63 @@ fun GalleryMemoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
-                                onClick = { folderPicker.launch(null) },
+                                onClick = {
+                                    if (!hasAutoAccess) {
+                                        photoPermissionLauncher.launch(DevicePermissionsHelper.requiredPhotoPermissions())
+                                    } else {
+                                        viewModel.autoScanScreenshots()
+                                    }
+                                },
+                                enabled = !state.isScanning,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (hasVerified) ClipperEmerald else ClipperIndigo,
+                                    containerColor = if (hasAutoAccess) ClipperEmerald else ClipperIndigo,
                                 ),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("gallery_verify_access_button"),
                             ) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(
+                                    imageVector = if (hasAutoAccess) Icons.Filled.AutoAwesome else Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
-                                    text = if (hasVerified) "Add Photo Folder" else "Verify Photo Folder",
+                                    text = if (hasAutoAccess) "Auto-Scan Screenshots" else "Allow Photos & Auto-Scan",
                                     maxLines = 1,
                                 )
                             }
-                            if (hasVerified) {
+                            if (hasAutoAccess) {
                                 OutlinedButton(
-                                    onClick = viewModel::rescanAllVerifiedFolders,
+                                    onClick = { viewModel.autoScanDeviceGallery(albumName = null, maxToScan = 150) },
                                     enabled = !state.isScanning,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.testTag("gallery_rescan_verified_button"),
                                 ) {
                                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Re-Scan", maxLines = 1)
+                                    Text("Scan All", maxLines = 1)
                                 }
                             }
                         }
 
-                        if (state.connectedFolders.isNotEmpty()) {
+                        // Auto-fetched Gallery Albums Row (Tap any album to OCR scan that album directly)
+                        if (state.discoveredAlbums.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                state.connectedFolders.forEach { (uri, name) ->
+                                state.discoveredAlbums.take(10).forEach { album ->
                                     FilterChip(
-                                        selected = true,
-                                        onClick = { viewModel.scanGalleryFolder(uri) },
-                                        label = { Text(name, maxLines = 1) },
-                                        trailingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Filled.Close,
-                                                contentDescription = "Disconnect $name",
-                                                modifier = Modifier
-                                                    .size(15.dp)
-                                                    .clickable { viewModel.disconnectGalleryFolder(uri) },
-                                            )
+                                        selected = state.selectedAlbumFilter.equals(album.albumName, ignoreCase = true),
+                                        onClick = {
+                                            viewModel.selectAlbumFilter(album.albumName)
+                                            viewModel.autoScanDeviceGallery(albumName = album.albumName, maxToScan = 100)
                                         },
+                                        label = { Text("${album.albumName} (${album.photoCount})", maxLines = 1) },
                                     )
                                 }
                             }
@@ -237,7 +278,7 @@ fun GalleryMemoryScreen(
                 }
             }
 
-            // Header Card with Gallery Folder & Photo Picker OCR Triggers
+            // OCR Engine Tools Card (Quick 1-Photo OCR, Pick Multiple, Folder Fallback, Export Digest)
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -261,7 +302,7 @@ fun GalleryMemoryScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Searchable Visual Memory",
+                                    text = "Searchable Visual Memory & OCR",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = InkObsidian,
                                 )
@@ -271,6 +312,14 @@ fun GalleryMemoryScreen(
                                     color = InkSlate,
                                 )
                             }
+                            if (state.indexedMemories.isNotEmpty()) {
+                                IconButton(
+                                    onClick = viewModel::exportOcrDigest,
+                                    modifier = Modifier.testTag("gallery_export_ocr_button"),
+                                ) {
+                                    Icon(Icons.Filled.Download, contentDescription = "Export OCR digest", tint = ClipperIndigo)
+                                }
+                            }
                         }
 
                         Row(
@@ -278,16 +327,20 @@ fun GalleryMemoryScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
-                                onClick = { folderPicker.launch(null) },
+                                onClick = {
+                                    quickSingleOcrPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                    )
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("gallery_memory_scan_folder_button"),
+                                    .testTag("gallery_quick_ocr_button"),
                             ) {
-                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Scan Folder", maxLines = 1)
+                                Text("Quick OCR", maxLines = 1)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -302,19 +355,48 @@ fun GalleryMemoryScreen(
                             ) {
                                 Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Pick Images", maxLines = 1)
+                                Text("Pick Batch", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { folderPicker.launch(null) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.testTag("gallery_memory_scan_folder_button"),
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = "Scan custom folder", modifier = Modifier.size(18.dp))
                             }
                         }
 
                         if (state.isScanning) {
                             val progress = if (state.scanTotal > 0) state.scanCurrent.toFloat() / state.scanTotal.toFloat() else 0f
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (state.scanTotal > 0) {
                                     LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth(), color = ClipperIndigo)
                                 } else {
                                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ClipperIndigo)
                                 }
-                                Text(state.scanStatus, style = MaterialTheme.typography.labelSmall, color = ClipperIndigo)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = state.scanStatus,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ClipperIndigo,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    TextButton(
+                                        onClick = viewModel::stopCurrentScan,
+                                        modifier = Modifier.testTag("gallery_stop_scan_button"),
+                                    ) {
+                                        Icon(Icons.Filled.Stop, contentDescription = null, tint = ClipperRose, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Stop", color = ClipperRose)
+                                    }
+                                }
                             }
                         } else if (state.scanStatus.isNotBlank()) {
                             Text(state.scanStatus, style = MaterialTheme.typography.labelSmall, color = ClipperEmerald)
@@ -329,7 +411,7 @@ fun GalleryMemoryScreen(
                     value = state.searchQuery,
                     onValueChange = viewModel::updateSearchQuery,
                     leadingIcon = { Icon(Icons.Filled.Search, contentDescription = "Search memory") },
-                    placeholder = { Text("Search any word you remember (receipt, address, chat, price)...") },
+                    placeholder = { Text("Search any word, OTP, price, address, or phone in your photos...") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
@@ -362,6 +444,26 @@ fun GalleryMemoryScreen(
                 }
             }
 
+            // Album Filter Row (when multiple albums exist)
+            if (albumFilterOptions.size > 2) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        albumFilterOptions.forEach { album ->
+                            FilterChip(
+                                selected = state.selectedAlbumFilter == album,
+                                onClick = { viewModel.selectAlbumFilter(album) },
+                                label = { Text(album) },
+                            )
+                        }
+                    }
+                }
+            }
+
             if (state.searchResults.isEmpty()) {
                 item {
                     Surface(
@@ -384,7 +486,7 @@ fun GalleryMemoryScreen(
                                 color = InkObsidian,
                             )
                             Text(
-                                text = "Tap Scan Folder to grant access to your Screenshots or DCIM folder (or Pick Images) — Clipper scans each image individually on-device using ML Kit OCR and classifies Receipts, Addresses, Products, Messages, and Dates automatically.",
+                                text = "Tap Allow Photos & Auto-Scan above to fetch your Screenshots & Gallery automatically with on-device ML Kit OCR, or use Quick OCR to extract text, OTPs, receipts, phone numbers, and links from any single photo.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = InkSlate,
                             )
@@ -408,6 +510,14 @@ fun GalleryMemoryScreen(
             memory = mem,
             onDismiss = { viewModel.inspectMemory(null) },
             onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+            onShareText = { text ->
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, mem.displayName)
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share Extracted OCR Text"))
+            },
         )
     }
 }
@@ -459,7 +569,7 @@ private fun MemoryHitCard(
                     }
                 }
                 Text(
-                    text = mem.collections.joinToString(" · ") { it.label },
+                    text = "${mem.folderName} • ${mem.collections.joinToString(" · ") { it.label }}",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = ClipperIndigo,
                 )
@@ -475,7 +585,9 @@ private fun MemoryHitCard(
                         mem.entities.amounts.firstOrNull()?.let { add("Amount: $it") }
                         mem.entities.dates.firstOrNull()?.let { add("Date: $it") }
                         mem.entities.codes.firstOrNull()?.let { add("Code: $it") }
-                    }
+                        mem.entities.phones.firstOrNull()?.let { add("Phone: $it") }
+                        mem.entities.emails.firstOrNull()?.let { add("Email: $it") }
+                    }.take(3)
                     if (badges.isNotEmpty()) {
                         Text(
                             text = badges.joinToString("  •  "),
@@ -489,12 +601,26 @@ private fun MemoryHitCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MemoryDetailDialog(
     memory: IndexedImageMemory,
     onDismiss: () -> Unit,
     onCopyText: (String) -> Unit,
+    onShareText: (String) -> Unit,
 ) {
+    val copyableEntities = remember(memory) {
+        buildList {
+            memory.entities.codes.forEach { add("Code" to it) }
+            memory.entities.amounts.forEach { add("Amount" to it) }
+            memory.entities.dates.forEach { add("Date" to it) }
+            memory.entities.phones.forEach { add("Phone" to it) }
+            memory.entities.emails.forEach { add("Email" to it) }
+            memory.entities.urls.forEach { add("Link" to it) }
+            memory.entities.addresses.forEach { add("Address" to it) }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -506,7 +632,10 @@ private fun MemoryDetailDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 AsyncImage(
                     model = Uri.parse(memory.uriString),
                     contentDescription = memory.displayName,
@@ -518,36 +647,64 @@ private fun MemoryDetailDialog(
                         .background(Color(0xFFF1F5F9)),
                 )
                 Text(
-                    text = "Collections: ${memory.collections.joinToString(", ") { it.label }}",
+                    text = "${memory.folderName} • ${memory.collections.joinToString(", ") { it.label }}",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = ClipperIndigo,
                 )
-                if (memory.entities.amounts.isNotEmpty()) {
-                    Text("Amounts: ${memory.entities.amounts.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                }
-                if (memory.entities.dates.isNotEmpty()) {
-                    Text("Dates: ${memory.entities.dates.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                }
-                if (memory.entities.addresses.isNotEmpty()) {
-                    Text("Addresses: ${memory.entities.addresses.joinToString(" | ")}", style = MaterialTheme.typography.bodySmall)
-                }
-                if (memory.entities.urls.isNotEmpty()) {
-                    Text("Links: ${memory.entities.urls.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                if (copyableEntities.isNotEmpty()) {
+                    Text(
+                        text = "Detected Entities (Tap to Copy)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = InkSlate,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        copyableEntities.take(12).forEach { (kind, value) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = ClipperEmeraldSoft,
+                                border = BorderStroke(1.dp, ClipperEmerald.copy(alpha = 0.35f)),
+                                modifier = Modifier.clickable { onCopyText(value) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(Icons.Filled.ContentCopy, contentDescription = "Copy $kind", tint = ClipperEmerald, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = "$kind: $value",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkObsidian,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = memory.extractedText.ifBlank { "(No text found in this image)" },
                     style = MaterialTheme.typography.bodySmall,
                     color = InkObsidian,
-                    maxLines = 10,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { onCopyText(memory.extractedText) }) {
-                Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Copy OCR")
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { onShareText(memory.extractedText) }) {
+                    Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share")
+                }
+                TextButton(onClick = { onCopyText(memory.extractedText) }) {
+                    Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Copy OCR")
+                }
             }
         },
         dismissButton = {

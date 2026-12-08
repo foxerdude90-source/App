@@ -803,4 +803,357 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("gallery_verification_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("gallery_verify_access_button").assertIsDisplayed()
     }
+
+    @Test
+    fun cutoutCanvasComposer_computesDimensionsRendersAllBackdropsAndEncodesAllFormats() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. Dimension calculations across ratios, presets, and custom WxH
+        assertEquals(
+            1080 to 1080,
+            com.example.core.cutout.CutoutCanvasComposer.computeOutputDimensions(
+                sourceW = 1600,
+                sourceH = 1200,
+                config = com.example.core.cutout.CutoutExportConfig(
+                    aspectRatio = com.example.core.cutout.CutoutAspectRatio.SQUARE_1_1,
+                    resolutionPreset = com.example.core.cutout.CutoutResolutionPreset.HD_1080,
+                ),
+            ),
+        )
+        assertEquals(
+            3072 to 3840,
+            com.example.core.cutout.CutoutCanvasComposer.computeOutputDimensions(
+                sourceW = 1200,
+                sourceH = 1600,
+                config = com.example.core.cutout.CutoutExportConfig(
+                    aspectRatio = com.example.core.cutout.CutoutAspectRatio.PORTRAIT_4_5,
+                    resolutionPreset = com.example.core.cutout.CutoutResolutionPreset.UHD_4K,
+                ),
+            ),
+        )
+        assertEquals(
+            1200 to 630,
+            com.example.core.cutout.CutoutCanvasComposer.computeOutputDimensions(
+                sourceW = 800,
+                sourceH = 800,
+                config = com.example.core.cutout.CutoutExportConfig(
+                    aspectRatio = com.example.core.cutout.CutoutAspectRatio.CUSTOM_WH,
+                    resolutionPreset = com.example.core.cutout.CutoutResolutionPreset.CUSTOM_PX,
+                    customWidthPx = 1200,
+                    customHeightPx = 630,
+                ),
+            ),
+        )
+        assertEquals(0xFFFF5733.toInt(), com.example.core.cutout.CutoutCanvasComposer.parseHexColor("#FF5733"))
+        assertEquals("#FF5733", com.example.core.cutout.CutoutCanvasComposer.formatHexColor(0xFFFF5733.toInt()))
+
+        // 2. Render framed cutout across studio solid, gradient, blurred original, and custom hex color
+        val src = android.graphics.Bitmap.createBitmap(120, 120, android.graphics.Bitmap.Config.ARGB_8888)
+        src.eraseColor(0xFF1D4ED8.toInt())
+        val mask = ByteArray(120 * 120) { idx ->
+            val x = idx % 120
+            val y = idx / 120
+            if (x in 30..90 && y in 30..90) 255.toByte() else 0.toByte()
+        }
+        try {
+            val styles = listOf(
+                com.example.core.cutout.CutoutBackgroundStyle.CHROMA_GREEN,
+                com.example.core.cutout.CutoutBackgroundStyle.SUNSET_GLOW,
+                com.example.core.cutout.CutoutBackgroundStyle.BLURRED_ORIGINAL,
+                com.example.core.cutout.CutoutBackgroundStyle.CUSTOM_COLOR,
+            )
+            val cfg = com.example.core.cutout.CutoutExportConfig(
+                aspectRatio = com.example.core.cutout.CutoutAspectRatio.CUSTOM_WH,
+                resolutionPreset = com.example.core.cutout.CutoutResolutionPreset.CUSTOM_PX,
+                customWidthPx = 160,
+                customHeightPx = 200,
+                fitMode = com.example.core.cutout.CutoutFitMode.PADDED,
+                customColorArgb = 0xFF10B981.toInt(),
+            )
+            styles.forEach { style ->
+                val out = com.example.core.cutout.CutoutCanvasComposer.renderFramedCutout(
+                    source = src,
+                    cleanForegroundSource = src,
+                    alphaMask = mask,
+                    backgroundStyle = style,
+                    config = cfg,
+                )
+                assertEquals(160, out.width)
+                assertEquals(200, out.height)
+                out.recycle()
+            }
+
+            // 3. Encode raster formats (PNG, JPG, WEBP, WEBP_LOSSLESS) and verify PDF format contract
+            // (Android's native PdfDocument JNI is unimplemented in Robolectric JVM)
+            listOf(
+                com.example.core.cutout.CutoutExportFormat.PNG,
+                com.example.core.cutout.CutoutExportFormat.JPG,
+                com.example.core.cutout.CutoutExportFormat.WEBP,
+                com.example.core.cutout.CutoutExportFormat.WEBP_LOSSLESS,
+            ).forEach { fmt ->
+                val file = com.example.core.cutout.CutoutCanvasComposer.encodeToTempFile(context, src, fmt, quality = 90)
+                org.junit.Assert.assertTrue("Exported ${fmt.label} should exist and be non-empty", file.exists() && file.length() > 0L)
+                file.delete()
+            }
+            assertEquals("application/pdf", com.example.core.cutout.CutoutExportFormat.PDF.mimeType)
+            assertEquals("pdf", com.example.core.cutout.CutoutExportFormat.PDF.extension)
+            org.junit.Assert.assertFalse(com.example.core.cutout.CutoutExportFormat.PDF.supportsAlpha)
+        } finally {
+            src.recycle()
+        }
+    }
+
+    @Test
+    fun storageForensics_computesPerceptualDHashForSimilarAndDifferentBitmaps() {
+        val leftLight = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+        val rightLight = android.graphics.Bitmap.createBitmap(128, 128, android.graphics.Bitmap.Config.ARGB_8888)
+        for (y in 0 until 128) {
+            for (x in 0 until 128) {
+                val g1 = (255 - (x * 2).coerceAtMost(255))
+                val g2 = (x * 2).coerceAtMost(255)
+                leftLight.setPixel(x, y, android.graphics.Color.rgb(g1, g1, g1))
+                rightLight.setPixel(x, y, android.graphics.Color.rgb(g2, g2, g2))
+            }
+        }
+        val resizedCopy = android.graphics.Bitmap.createScaledBitmap(leftLight, 64, 64, true)
+        try {
+            val hOrig = com.example.core.storage.StorageForensicsEngine.computePhotoDHash(leftLight)
+            val hResized = com.example.core.storage.StorageForensicsEngine.computePhotoDHash(resizedCopy)
+            val hOpposite = com.example.core.storage.StorageForensicsEngine.computePhotoDHash(rightLight)
+
+            val distSame = com.example.core.storage.StorageForensicsEngine.hammingDistance(hOrig, hResized)
+            val distDiff = com.example.core.storage.StorageForensicsEngine.hammingDistance(hOrig, hOpposite)
+            org.junit.Assert.assertTrue("Resized copy should match closely (dist=$distSame)", distSame <= 4)
+            org.junit.Assert.assertTrue("Opposite gradient should be far apart (dist=$distDiff)", distDiff >= 24)
+        } finally {
+            leftLight.recycle()
+            rightLight.recycle()
+            resizedCopy.recycle()
+        }
+    }
+
+    @Test
+    fun cutoutAndAssistantAndStorageGalleryUpgrades_renderAllNewControls() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Cutout Studio: expanded backdrop categories, ratio, custom WxH, and extra formats
+        composeTestRule.onNodeWithTag("nav_tab_cutout").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("cutout_lazy_column")
+            .performScrollToNode(hasTestTag("cutout_bg_cat_gradients"))
+        composeTestRule.onNodeWithTag("cutout_bg_cat_gradients").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("cutout_lazy_column")
+            .performScrollToNode(hasTestTag("cutout_custom_w_input"))
+        composeTestRule.onNodeWithTag("cutout_custom_w_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_custom_h_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_swap_wh_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_lazy_column")
+            .performScrollToNode(hasTestTag("cutout_format_pdf"))
+        composeTestRule.onNodeWithTag("cutout_format_jpg").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_format_webp").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_format_pdf").assertIsDisplayed()
+
+        // 2. Local Assistant: starts clean with NO old suggestions & has auto-storage button in Files
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_local_assistant_button"))
+        composeTestRule.onNodeWithTag("studio_open_local_assistant_button").performClick()
+        composeTestRule.waitForIdle()
+        org.junit.Assert.assertEquals(
+            0,
+            composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("15% of 2480", substring = true))
+                .fetchSemanticsNodes().size,
+        )
+        org.junit.Assert.assertEquals(
+            0,
+            composeTestRule.onAllNodes(androidx.compose.ui.test.hasText("Private Local Assistant ready", substring = true))
+                .fetchSemanticsNodes().size,
+        )
+        composeTestRule.onNodeWithTag("assistant_tab_files").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_allow_storage_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 3. Storage Forensics: Similar Photos sub-mode & APKs/Junk tab
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_storage_forensics_button"))
+        composeTestRule.onNodeWithTag("studio_open_storage_forensics_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("storage_tab_duplicates").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("storage_dup_mode_similar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("storage_tab_apks_junk").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 4. Gallery Memory: Quick OCR & Permission auto-fetch controls
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_gallery_memory_button"))
+        composeTestRule.onNodeWithTag("studio_open_gallery_memory_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("gallery_verify_access_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("gallery_quick_ocr_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun temporalWorkflowEngine_persistsAndResumesFromCrashCheckpoint() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val wf = com.example.core.workflow.TemporalFirecrawlEngine.createDefaultWorkflow("https://example.com/test")
+        val sampleHtml = "<html><head><title>Durable Test</title></head><body><main><p>Temporal checkpoint verified.</p></main></body></html>"
+
+        val completed = kotlinx.coroutines.runBlocking {
+            com.example.core.workflow.TemporalFirecrawlEngine.executeOrResumeWorkflow(
+                context = context,
+                initialWorkflow = wf,
+                offlineHtmlOverride = sampleHtml,
+            )
+        }
+        org.junit.Assert.assertTrue(completed.isComplete)
+        assertEquals(4, completed.completedCount)
+        org.junit.Assert.assertTrue(completed.markdownOutput.contains("Temporal checkpoint verified."))
+
+        val reloaded = com.example.core.workflow.TemporalFirecrawlEngine.loadAllWorkflows(context)
+        org.junit.Assert.assertTrue(reloaded.any { it.workflowId == wf.workflowId && it.isComplete })
+        com.example.core.workflow.TemporalFirecrawlEngine.deleteWorkflow(context, wf.workflowId)
+    }
+
+    @Test
+    fun jsonLab_repairsBrokenJsonEvaluatesJqPipesAndRoundTripsGron() {
+        val broken = """
+            ```json
+            {
+              // broken LLM output
+              name: 'Clipper',
+              active: True,
+              items: [
+                { id: 1, label: 'Alpha', ok: True, },
+                { id: 2, label: 'Beta', ok: False }
+              ],
+              meta: None,
+            ```
+        """.trimIndent()
+        val repaired = com.example.core.jsonlab.JsonLabEngine.repairJson(broken)
+        org.junit.Assert.assertTrue("Repaired JSON should be valid", repaired.isValidAfterRepair)
+        org.junit.Assert.assertTrue(repaired.fixesApplied.size >= 4)
+
+        val jqRes = com.example.core.jsonlab.JsonLabEngine.evaluateJq(
+            repaired.repairedJson,
+            ".items[] | select(.ok == true) | .label",
+        )
+        assertEquals(null, jqRes.error)
+        assertEquals(1, jqRes.matchedCount)
+        assertEquals("\"Alpha\"", jqRes.output.trim())
+
+        val gron = com.example.core.jsonlab.JsonLabEngine.toGron(repaired.repairedJson)
+        org.junit.Assert.assertTrue(gron.lines.any { it.contains("json.items[0].label = \"Alpha\";") })
+        val rebuilt = com.example.core.jsonlab.JsonLabEngine.fromGron(gron.lines.joinToString("\n"))
+        org.junit.Assert.assertTrue(rebuilt.contains("\"Alpha\"") && rebuilt.contains("\"Clipper\""))
+    }
+
+    @Test
+    fun openSourceUpgrades_captionsSyncBen3VideoBgDemucsJsonLabWorkflowUpscaleAndStealthRenderCleanly() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Upscale tab: Real-ESRGAN / Upscayl ONNX section
+        composeTestRule.onNodeWithTag("nav_tab_upscale").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("upscale_lazy_column")
+            .performScrollToNode(hasTestTag("upscale_realesrgan_pick_photo_button"))
+        composeTestRule.onNodeWithTag("upscale_realesrgan_pick_photo_button").assertIsDisplayed()
+
+        // 2. Cutout tab: switch seamlessly to Video BG Remover (BEN3)
+        composeTestRule.onNodeWithTag("nav_tab_cutout").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("cutout_mode_video_ben3_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("video_bg_remover_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cutout_mode_photo_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // 3. Pro Lab: open Demucs & DeepFilterNet, JSON Lab, Temporal & Firecrawl, Captions Sync, Link Bypass Stealth, Local AI
+        composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
+        composeTestRule.waitForIdle()
+
+        // Demucs & DeepFilterNet
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_audio_stem_denoise_button"))
+        composeTestRule.onNodeWithTag("studio_open_audio_stem_denoise_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("audio_stem_denoise_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // JSON Lab (json_repair + jq + gron + simdjson)
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_json_lab_button"))
+        composeTestRule.onNodeWithTag("studio_open_json_lab_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("json_lab_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("json_lab_repair_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Temporal & Firecrawl
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_workflow_engine_button"))
+        composeTestRule.onNodeWithTag("studio_open_workflow_engine_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("workflow_engine_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("workflow_run_durable_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Captions Studio: Whisper ASR + VAD Voice Sync controls
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_tool_captions"))
+        composeTestRule.onNodeWithTag("studio_tool_captions").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("captions_whisper_transcribe_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("captions_vad_sync_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Link Bypass: Scrapling + Camoufox + Crawlee stealth card
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_link_bypass_button"))
+        composeTestRule.onNodeWithTag("studio_open_link_bypass_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_lazy_column")
+            .performScrollToNode(hasTestTag("link_bypass_stealth_lab_header"))
+        composeTestRule.onNodeWithTag("link_bypass_stealth_lab_header").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("link_bypass_lazy_column")
+            .performScrollToNode(hasTestTag("link_bypass_scrapling_test_button"))
+        composeTestRule.onNodeWithTag("link_bypass_scrapling_test_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Local Assistant -> Local Engine: llama.cpp GGUF + vLLM + OpenClaw
+        composeTestRule.onNodeWithTag("studio_hub_lazy_column")
+            .performScrollToNode(hasTestTag("studio_open_local_assistant_button"))
+        composeTestRule.onNodeWithTag("studio_open_local_assistant_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_tab_local_ai").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("assistant_local_ai_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_openclaw_run_button"))
+        composeTestRule.onNodeWithTag("assistant_openclaw_run_button").assertIsDisplayed()
+    }
 }
+
+

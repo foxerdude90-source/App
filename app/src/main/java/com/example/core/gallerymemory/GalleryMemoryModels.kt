@@ -1,5 +1,6 @@
 package com.example.core.gallerymemory
 
+import android.net.Uri
 import java.util.UUID
 
 enum class MemoryCollection(val label: String) {
@@ -12,6 +13,19 @@ enum class MemoryCollection(val label: String) {
     CODES_LINKS("Links & Codes"),
     NOTES("General Notes"),
 }
+
+data class DeviceGalleryPhoto(
+    val uri: Uri,
+    val displayName: String,
+    val albumName: String,
+    val sizeBytes: Long,
+    val dateAddedMs: Long,
+)
+
+data class GalleryAlbumSummary(
+    val albumName: String,
+    val photoCount: Int,
+)
 
 data class DetectedEntities(
     val amounts: List<String> = emptyList(),

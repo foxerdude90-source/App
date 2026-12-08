@@ -91,6 +91,7 @@ import com.example.core.i18n.LocalAppStrings
 import com.example.core.i18n.tr
 import com.example.ui.components.ClipperTopBar
 import com.example.ui.features.assistant.LocalAssistantViewModel
+import com.example.ui.features.audio.AudioStemDenoiseViewModel
 import com.example.ui.features.audio.SongDownloaderViewModel
 import com.example.ui.features.audio.SoundExtractorViewModel
 import com.example.ui.features.bypass.LinkBypassViewModel
@@ -103,6 +104,7 @@ import com.example.ui.features.fetch.FetchScreen
 import com.example.ui.features.fetch.FetchViewModel
 import com.example.ui.features.gallerymemory.GalleryMemoryViewModel
 import com.example.ui.features.image.ImageStudioViewModel
+import com.example.ui.features.jsonlab.JsonLabViewModel
 import com.example.ui.features.maps.MapsScreen
 import com.example.ui.features.maps.MapsViewModel
 import com.example.ui.features.music.MusicDetectorViewModel
@@ -121,9 +123,12 @@ import com.example.ui.features.upscale.UpscaleScreen
 import com.example.ui.features.upscale.UpscaleViewModel
 import com.example.ui.features.vault.PersonalVaultViewModel
 import com.example.ui.features.velocity.VelocityViewModel
+import com.example.ui.features.videobg.VideoBgRemoverScreen
+import com.example.ui.features.videobg.VideoBgRemoverViewModel
 import com.example.ui.features.voice.VoiceScreen
 import com.example.ui.features.voice.VoiceViewModel
 import com.example.ui.features.webfetch.WebFetcherViewModel
+import com.example.ui.features.workflow.WorkflowEngineViewModel
 import com.example.ui.features.workspace.FileWorkspaceViewModel
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
@@ -214,6 +219,10 @@ fun ClipperApp(
     pdfStudioViewModel: PdfStudioViewModel = viewModel(),
     personalVaultViewModel: PersonalVaultViewModel = viewModel(),
     fileWorkspaceViewModel: FileWorkspaceViewModel = viewModel(),
+    videoBgRemoverViewModel: VideoBgRemoverViewModel = viewModel(),
+    audioStemDenoiseViewModel: AudioStemDenoiseViewModel = viewModel(),
+    jsonLabViewModel: JsonLabViewModel = viewModel(),
+    workflowEngineViewModel: WorkflowEngineViewModel = viewModel(),
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -284,6 +293,10 @@ fun ClipperApp(
                             pdfStudioViewModel = pdfStudioViewModel,
                             personalVaultViewModel = personalVaultViewModel,
                             fileWorkspaceViewModel = fileWorkspaceViewModel,
+                            videoBgRemoverViewModel = videoBgRemoverViewModel,
+                            audioStemDenoiseViewModel = audioStemDenoiseViewModel,
+                            jsonLabViewModel = jsonLabViewModel,
+                            workflowEngineViewModel = workflowEngineViewModel,
                             incomingDeepLink = incomingDeepLink,
                             onDeepLinkConsumed = onDeepLinkConsumed,
                         )
@@ -456,6 +469,10 @@ private fun ClipperMainWorkspace(
     pdfStudioViewModel: PdfStudioViewModel,
     personalVaultViewModel: PersonalVaultViewModel,
     fileWorkspaceViewModel: FileWorkspaceViewModel,
+    videoBgRemoverViewModel: VideoBgRemoverViewModel,
+    audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
+    jsonLabViewModel: JsonLabViewModel,
+    workflowEngineViewModel: WorkflowEngineViewModel,
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -574,6 +591,10 @@ private fun ClipperMainWorkspace(
                         pdfStudioViewModel = pdfStudioViewModel,
                         personalVaultViewModel = personalVaultViewModel,
                         fileWorkspaceViewModel = fileWorkspaceViewModel,
+                        videoBgRemoverViewModel = videoBgRemoverViewModel,
+                        audioStemDenoiseViewModel = audioStemDenoiseViewModel,
+                        jsonLabViewModel = jsonLabViewModel,
+                        workflowEngineViewModel = workflowEngineViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -671,6 +692,10 @@ private fun ClipperMainWorkspace(
                     pdfStudioViewModel = pdfStudioViewModel,
                     personalVaultViewModel = personalVaultViewModel,
                     fileWorkspaceViewModel = fileWorkspaceViewModel,
+                    videoBgRemoverViewModel = videoBgRemoverViewModel,
+                    audioStemDenoiseViewModel = audioStemDenoiseViewModel,
+                    jsonLabViewModel = jsonLabViewModel,
+                    workflowEngineViewModel = workflowEngineViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -716,10 +741,16 @@ private fun ClipperTabContent(
     pdfStudioViewModel: PdfStudioViewModel,
     personalVaultViewModel: PersonalVaultViewModel,
     fileWorkspaceViewModel: FileWorkspaceViewModel,
+    videoBgRemoverViewModel: VideoBgRemoverViewModel,
+    audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
+    jsonLabViewModel: JsonLabViewModel,
+    workflowEngineViewModel: WorkflowEngineViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     onSendUrlToDownloader: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var cutoutVideoMode by rememberSaveable { mutableStateOf(false) }
+
     AnimatedContent(
         targetState = activeTab,
         transitionSpec = {
@@ -736,7 +767,68 @@ private fun ClipperTabContent(
                 modifier = Modifier.fillMaxSize(),
             )
             ClipperTab.UPSCALE -> UpscaleScreen(viewModel = upscaleViewModel, modifier = Modifier.fillMaxSize())
-            ClipperTab.CUTOUT -> CutoutScreen(viewModel = cutoutViewModel, modifier = Modifier.fillMaxSize())
+            ClipperTab.CUTOUT -> Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        color = if (!cutoutVideoMode) ClipperIndigo else StudioWhite,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (!cutoutVideoMode) ClipperIndigo else StudioBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { cutoutVideoMode = false }
+                            .testTag("cutout_mode_photo_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Photo Cutout",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (!cutoutVideoMode) StudioWhite else InkObsidian,
+                            )
+                        }
+                    }
+                    Surface(
+                        color = if (cutoutVideoMode) ClipperIndigo else StudioWhite,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (cutoutVideoMode) ClipperIndigo else StudioBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { cutoutVideoMode = true }
+                            .testTag("cutout_mode_video_ben3_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Video BG (BEN3)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (cutoutVideoMode) StudioWhite else InkObsidian,
+                            )
+                        }
+                    }
+                }
+                if (cutoutVideoMode) {
+                    VideoBgRemoverScreen(
+                        viewModel = videoBgRemoverViewModel,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    CutoutScreen(
+                        viewModel = cutoutViewModel,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
             ClipperTab.VOICE -> VoiceScreen(viewModel = voiceViewModel, modifier = Modifier.fillMaxSize())
             ClipperTab.STUDIO -> StudioScreen(
                 viewModel = studioViewModel,
@@ -758,6 +850,10 @@ private fun ClipperTabContent(
                 pdfStudioViewModel = pdfStudioViewModel,
                 personalVaultViewModel = personalVaultViewModel,
                 fileWorkspaceViewModel = fileWorkspaceViewModel,
+                videoBgRemoverViewModel = videoBgRemoverViewModel,
+                audioStemDenoiseViewModel = audioStemDenoiseViewModel,
+                jsonLabViewModel = jsonLabViewModel,
+                workflowEngineViewModel = workflowEngineViewModel,
                 onSendUrlToDownloader = onSendUrlToDownloader,
                 modifier = Modifier.fillMaxSize(),
             )

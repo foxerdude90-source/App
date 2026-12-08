@@ -6,7 +6,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.cutout.BackgroundRemovalEngine
+import com.example.core.cutout.CutoutAspectRatio
+import com.example.core.cutout.CutoutBackdropCategory
 import com.example.core.cutout.CutoutBackgroundStyle
+import com.example.core.cutout.CutoutCanvasComposer
+import com.example.core.cutout.CutoutExportConfig
+import com.example.core.cutout.CutoutExportFormat
+import com.example.core.cutout.CutoutFitMode
+import com.example.core.cutout.CutoutResolutionPreset
 import com.example.core.cutout.DetectedSubjectItem
 import com.example.core.cutout.LassoMode
 import com.example.core.cutout.NormalizedPoint
@@ -24,8 +31,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.FileOutputStream
 import java.util.Locale
 
 enum class CutoutTool(val label: String) {
@@ -41,6 +46,12 @@ data class CutoutUiState(
     val activeTool: CutoutTool = CutoutTool.LASSO,
     val lassoMode: LassoMode = LassoMode.KEEP_INSIDE,
     val backgroundStyle: CutoutBackgroundStyle = CutoutBackgroundStyle.TRANSPARENT,
+    val backdropCategory: CutoutBackdropCategory = CutoutBackdropCategory.ALL,
+    val exportConfig: CutoutExportConfig = CutoutExportConfig(),
+    val customWidthInput: String = "1080",
+    val customHeightInput: String = "1080",
+    val customHexInput: String = "#6366F1",
+    val hasCustomBackdropPhoto: Boolean = false,
     val wandTolerance: Float = 28f,
     val objectSensitivity: Float = 26f,
     val brushSizeFraction: Float = 0.055f,
@@ -58,7 +69,14 @@ data class CutoutUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val savedResult: SavedMediaResult? = null,
-)
+) {
+    val predictedOutputDimensions: Pair<Int, Int>
+        get() {
+            val w = sourceBitmap?.width ?: exportConfig.customWidthPx
+            val h = sourceBitmap?.height ?: exportConfig.customHeightPx
+            return CutoutCanvasComposer.computeOutputDimensions(w, h, exportConfig)
+        }
+}
 
 class CutoutViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -68,6 +86,7 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
     private var sourcePixels: IntArray? = null
     private var currentMask: ByteArray? = null
     private var combinedDetectedMask: ByteArray? = null
+    private var customBackdropBitmap: Bitmap? = null
     private val undoStack = ArrayDeque<ByteArray>()
     private val redoStack = ArrayDeque<ByteArray>()
     private var loadJob: Job? = null
@@ -109,13 +128,30 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                 undoStack.clear()
                 redoStack.clear()
 
+                val curState = _uiState.value
+                val nextConfig = curState.exportConfig.copy(
+                    customWidthPx = bmp.width,
+                    customHeightPx = bmp.height,
+                )
                 val preview = withContext(Dispatchers.Default) {
-                    BackgroundRemovalEngine.composeResultBitmap(bmp, fullMask, _uiState.value.backgroundStyle)
+                    CutoutCanvasComposer.renderFramedCutout(
+                        source = bmp,
+                        cleanForegroundSource = bmp,
+                        alphaMask = fullMask,
+                        backgroundStyle = curState.backgroundStyle,
+                        config = nextConfig,
+                        customBackdropBitmap = customBackdropBitmap,
+                        autoCropSubject = curState.autoCropExport,
+                        maxPreviewEdge = MAX_WORK_EDGE_PX,
+                    )
                 }
                 _uiState.update {
                     it.copy(
                         sourceBitmap = bmp,
                         previewBitmap = preview,
+                        exportConfig = nextConfig,
+                        customWidthInput = bmp.width.toString(),
+                        customHeightInput = bmp.height.toString(),
                         canUndo = false,
                         canRedo = false,
                         isProcessing = false,
@@ -130,6 +166,35 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(isProcessing = false, errorMessage = e.message ?: "Failed to decode image.")
+                }
+            }
+        }
+    }
+
+    fun loadCustomBackdropPhoto(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProcessing = true, errorMessage = null) }
+            try {
+                val bgBmp = withContext(Dispatchers.Default) {
+                    ImageCompressorEngine.decodeSampledBitmap(getApplication(), uri, 1440)
+                }
+                val old = customBackdropBitmap
+                customBackdropBitmap = bgBmp
+                if (old != null && old !== bgBmp && !old.isRecycled) old.recycle()
+                _uiState.update {
+                    it.copy(
+                        backgroundStyle = CutoutBackgroundStyle.CUSTOM_PHOTO,
+                        hasCustomBackdropPhoto = true,
+                        isProcessing = false,
+                        statusMessage = "Applied custom gallery photo backdrop (${bgBmp.width}×${bgBmp.height}px).",
+                    )
+                }
+                recomposePreview()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(isProcessing = false, errorMessage = e.message ?: "Could not load backdrop photo.")
                 }
             }
         }
@@ -166,15 +231,184 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleAutoCropExport() {
         _uiState.update { it.copy(autoCropExport = !it.autoCropExport) }
+        recomposePreview()
     }
 
     fun toggleOriginalComparison() {
         _uiState.update { it.copy(showOriginalComparison = !it.showOriginalComparison) }
     }
 
+    fun selectBackdropCategory(category: CutoutBackdropCategory) {
+        _uiState.update { it.copy(backdropCategory = category) }
+    }
+
     fun selectBackground(style: CutoutBackgroundStyle) {
         _uiState.update { it.copy(backgroundStyle = style) }
         recomposePreview()
+    }
+
+    fun updateCustomHexColor(hex: String) {
+        val parsed = CutoutCanvasComposer.parseHexColor(hex)
+        _uiState.update { state ->
+            state.copy(
+                customHexInput = hex,
+                backgroundStyle = if (parsed != null) CutoutBackgroundStyle.CUSTOM_COLOR else state.backgroundStyle,
+                exportConfig = if (parsed != null) {
+                    state.exportConfig.copy(customColorArgb = parsed)
+                } else {
+                    state.exportConfig
+                },
+            )
+        }
+        if (parsed != null) recomposePreview()
+    }
+
+    fun setCustomColorSwatch(argb: Int) {
+        _uiState.update { state ->
+            state.copy(
+                backgroundStyle = CutoutBackgroundStyle.CUSTOM_COLOR,
+                customHexInput = CutoutCanvasComposer.formatHexColor(argb),
+                exportConfig = state.exportConfig.copy(customColorArgb = argb),
+            )
+        }
+        recomposePreview()
+    }
+
+    fun setBlurRadius(radius: Int) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(blurRadius = radius.coerceIn(4, 30)))
+        }
+        if (_uiState.value.backgroundStyle == CutoutBackgroundStyle.BLURRED_ORIGINAL) {
+            recomposePreview()
+        }
+    }
+
+    fun selectAspectRatio(ratio: CutoutAspectRatio) {
+        _uiState.update { state ->
+            val nextRes = if (ratio == CutoutAspectRatio.CUSTOM_WH) {
+                CutoutResolutionPreset.CUSTOM_PX
+            } else if (state.exportConfig.resolutionPreset == CutoutResolutionPreset.CUSTOM_PX) {
+                CutoutResolutionPreset.HD_1080
+            } else {
+                state.exportConfig.resolutionPreset
+            }
+            val nextConfig = state.exportConfig.copy(aspectRatio = ratio, resolutionPreset = nextRes)
+            val srcW = state.sourceBitmap?.width ?: nextConfig.customWidthPx
+            val srcH = state.sourceBitmap?.height ?: nextConfig.customHeightPx
+            val (w, h) = CutoutCanvasComposer.computeOutputDimensions(srcW, srcH, nextConfig)
+            state.copy(
+                exportConfig = nextConfig.copy(customWidthPx = w, customHeightPx = h),
+                customWidthInput = w.toString(),
+                customHeightInput = h.toString(),
+            )
+        }
+        recomposePreview()
+    }
+
+    fun selectResolutionPreset(preset: CutoutResolutionPreset) {
+        _uiState.update { state ->
+            val nextRatio = if (preset == CutoutResolutionPreset.CUSTOM_PX) {
+                CutoutAspectRatio.CUSTOM_WH
+            } else if (state.exportConfig.aspectRatio == CutoutAspectRatio.CUSTOM_WH) {
+                CutoutAspectRatio.ORIGINAL
+            } else {
+                state.exportConfig.aspectRatio
+            }
+            val nextConfig = state.exportConfig.copy(resolutionPreset = preset, aspectRatio = nextRatio)
+            val srcW = state.sourceBitmap?.width ?: nextConfig.customWidthPx
+            val srcH = state.sourceBitmap?.height ?: nextConfig.customHeightPx
+            val (w, h) = CutoutCanvasComposer.computeOutputDimensions(srcW, srcH, nextConfig)
+            state.copy(
+                exportConfig = nextConfig.copy(customWidthPx = w, customHeightPx = h),
+                customWidthInput = w.toString(),
+                customHeightInput = h.toString(),
+            )
+        }
+        recomposePreview()
+    }
+
+    fun updateCustomWidth(raw: String) {
+        val digits = raw.filter { it.isDigit() }.take(4)
+        val parsed = digits.toIntOrNull()
+        _uiState.update { state ->
+            state.copy(
+                customWidthInput = digits,
+                exportConfig = if (parsed != null && parsed >= CutoutCanvasComposer.MIN_DIM_PX) {
+                    state.exportConfig.copy(
+                        aspectRatio = CutoutAspectRatio.CUSTOM_WH,
+                        resolutionPreset = CutoutResolutionPreset.CUSTOM_PX,
+                        customWidthPx = parsed.coerceIn(CutoutCanvasComposer.MIN_DIM_PX, CutoutCanvasComposer.MAX_DIM_PX),
+                    )
+                } else {
+                    state.exportConfig
+                },
+            )
+        }
+        if (parsed != null && parsed >= CutoutCanvasComposer.MIN_DIM_PX) recomposePreview()
+    }
+
+    fun updateCustomHeight(raw: String) {
+        val digits = raw.filter { it.isDigit() }.take(4)
+        val parsed = digits.toIntOrNull()
+        _uiState.update { state ->
+            state.copy(
+                customHeightInput = digits,
+                exportConfig = if (parsed != null && parsed >= CutoutCanvasComposer.MIN_DIM_PX) {
+                    state.exportConfig.copy(
+                        aspectRatio = CutoutAspectRatio.CUSTOM_WH,
+                        resolutionPreset = CutoutResolutionPreset.CUSTOM_PX,
+                        customHeightPx = parsed.coerceIn(CutoutCanvasComposer.MIN_DIM_PX, CutoutCanvasComposer.MAX_DIM_PX),
+                    )
+                } else {
+                    state.exportConfig
+                },
+            )
+        }
+        if (parsed != null && parsed >= CutoutCanvasComposer.MIN_DIM_PX) recomposePreview()
+    }
+
+    fun swapCustomDimensions() {
+        _uiState.update { state ->
+            val oldW = state.exportConfig.customWidthPx
+            val oldH = state.exportConfig.customHeightPx
+            state.copy(
+                customWidthInput = oldH.toString(),
+                customHeightInput = oldW.toString(),
+                exportConfig = state.exportConfig.copy(
+                    aspectRatio = CutoutAspectRatio.CUSTOM_WH,
+                    resolutionPreset = CutoutResolutionPreset.CUSTOM_PX,
+                    customWidthPx = oldH,
+                    customHeightPx = oldW,
+                ),
+            )
+        }
+        recomposePreview()
+    }
+
+    fun selectFitMode(mode: CutoutFitMode) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(fitMode = mode))
+        }
+        recomposePreview()
+    }
+
+    fun setPaddingFraction(fraction: Float) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(paddingFraction = fraction.coerceIn(0f, 0.25f)))
+        }
+        recomposePreview()
+    }
+
+    fun selectExportFormat(format: CutoutExportFormat) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(exportFormat = format))
+        }
+    }
+
+    fun setExportQuality(quality: Int) {
+        _uiState.update { state ->
+            state.copy(exportConfig = state.exportConfig.copy(quality = quality.coerceIn(50, 100)))
+        }
     }
 
     /**
@@ -424,41 +658,66 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
         recomposePreview("Redid mask edit.")
     }
 
-    fun exportPng() {
-        val bmp = _uiState.value.previewBitmap ?: return
-        val mask = currentMask
-        val shouldCrop = _uiState.value.autoCropExport
+    fun exportPng() = exportCutout()
+
+    fun exportCutout() {
+        val src = _uiState.value.sourceBitmap ?: return
+        val mask = currentMask ?: return
+        val snapshot = _uiState.value
+        val config = snapshot.exportConfig
+        val fmt = config.exportFormat
         val context = getApplication<Application>()
+
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true, errorMessage = null, savedResult = null) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    errorMessage = null,
+                    savedResult = null,
+                    statusMessage = "Rendering full-resolution ${fmt.label}...",
+                )
+            }
             try {
                 val saved = withContext(Dispatchers.IO) {
-                    val exportBmp = if (shouldCrop && mask != null) {
-                        SubjectSegmentationEngine.autoCropToSubjectBounds(bmp, mask, paddingPx = 12)
+                    val cleanSource = if (snapshot.decontaminateEdges) {
+                        SubjectSegmentationEngine.decontaminateEdgeColors(src, mask)
                     } else {
-                        bmp
+                        src
                     }
-                    val temp = File(context.cacheDir, "cutout_${System.currentTimeMillis()}.png")
-                    FileOutputStream(temp).use { out ->
-                        exportBmp.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        out.flush()
-                    }
-                    if (exportBmp !== bmp && !exportBmp.isRecycled) exportBmp.recycle()
+                    val rendered = CutoutCanvasComposer.renderFramedCutout(
+                        source = src,
+                        cleanForegroundSource = cleanSource,
+                        alphaMask = mask,
+                        backgroundStyle = snapshot.backgroundStyle,
+                        config = config,
+                        customBackdropBitmap = customBackdropBitmap,
+                        autoCropSubject = snapshot.autoCropExport,
+                        maxPreviewEdge = null,
+                        flattenTransparencyToWhite = !fmt.supportsAlpha,
+                    )
+                    if (cleanSource !== src && !cleanSource.isRecycled) cleanSource.recycle()
+                    val temp = CutoutCanvasComposer.encodeToTempFile(context, rendered, fmt, config.quality)
+                    val outW = rendered.width
+                    val outH = rendered.height
+                    if (!rendered.isRecycled) rendered.recycle()
+
+                    val saveCategory = if (fmt == CutoutExportFormat.PDF) SaveCategory.DOCUMENT else SaveCategory.IMAGE
                     val res = MediaStoreSaver.saveFileToGallery(
                         context = context,
                         sourceFile = temp,
-                        displayName = "clipper_cutout_${System.currentTimeMillis()}.png",
-                        mimeType = "image/png",
-                        category = SaveCategory.IMAGE,
+                        displayName = "clipper_cutout_${outW}x${outH}_${System.currentTimeMillis()}.${fmt.extension}",
+                        mimeType = fmt.mimeType,
+                        category = saveCategory,
                     )
                     temp.delete()
-                    res
+                    Triple(res, outW, outH)
                 }
+                val (res, outW, outH) = saved
                 _uiState.update {
                     it.copy(
                         isProcessing = false,
-                        savedResult = saved,
-                        statusMessage = "Exported PNG (${MediaStoreSaver.formatByteSize(saved.sizeBytes)})",
+                        savedResult = res,
+                        statusMessage = "Exported ${fmt.label} (${outW}×${outH}px · ${MediaStoreSaver.formatByteSize(res.sizeBytes)})",
                     )
                 }
             } catch (ce: CancellationException) {
@@ -466,7 +725,7 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
                 throw ce
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(isProcessing = false, errorMessage = e.message ?: "Failed to export PNG.")
+                    it.copy(isProcessing = false, errorMessage = e.message ?: "Failed to export ${fmt.label}.")
                 }
             }
         }
@@ -485,17 +744,26 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
     private fun recomposePreview(message: String? = null) {
         val src = _uiState.value.sourceBitmap ?: return
         val mask = currentMask ?: return
-        val style = _uiState.value.backgroundStyle
-        val decontaminate = _uiState.value.decontaminateEdges
+        val snapshot = _uiState.value
         recomposeJob?.cancel()
         recomposeJob = viewModelScope.launch {
             val composed = withContext(Dispatchers.Default) {
-                val cleanSource = if (decontaminate) {
+                val cleanSource = if (snapshot.decontaminateEdges) {
                     SubjectSegmentationEngine.decontaminateEdgeColors(src, mask)
                 } else {
                     src
                 }
-                val result = BackgroundRemovalEngine.composeResultBitmap(cleanSource, mask, style)
+                val result = CutoutCanvasComposer.renderFramedCutout(
+                    source = src,
+                    cleanForegroundSource = cleanSource,
+                    alphaMask = mask,
+                    backgroundStyle = snapshot.backgroundStyle,
+                    config = snapshot.exportConfig,
+                    customBackdropBitmap = customBackdropBitmap,
+                    autoCropSubject = snapshot.autoCropExport,
+                    maxPreviewEdge = MAX_WORK_EDGE_PX,
+                    flattenTransparencyToWhite = false,
+                )
                 if (cleanSource !== src && !cleanSource.isRecycled) cleanSource.recycle()
                 result
             }
@@ -517,6 +785,7 @@ class CutoutViewModel(application: Application) : AndroidViewModel(application) 
         loadJob?.cancel()
         segmentJob?.cancel()
         recomposeJob?.cancel()
+        customBackdropBitmap?.let { if (!it.isRecycled) it.recycle() }
         super.onCleared()
     }
 }

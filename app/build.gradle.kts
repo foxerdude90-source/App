@@ -151,6 +151,7 @@ dependencies {
   implementation(libs.startapp.sdk)
   implementation(libs.mlkit.text.recognition)
   implementation(libs.androidx.documentfile)
+  implementation(libs.onnxruntime.android)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

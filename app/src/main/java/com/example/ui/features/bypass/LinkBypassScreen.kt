@@ -391,6 +391,173 @@ fun LinkBypassScreen(
                 }
             }
 
+            // 3.5. Next-Gen Scraping & Stealth Lab (Scrapling • Camoufox • Crawlee)
+            item {
+                StudioCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = viewModel::toggleStealthLab)
+                            .testTag("link_bypass_stealth_lab_header"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Outlined.Security, contentDescription = null, tint = ClipperMagenta, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text(
+                                    text = "Next-Gen Stealth (Scrapling • Camoufox • Crawlee)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = InkObsidian,
+                                )
+                                Text(
+                                    text = "Self-healing DOM selectors, anti-bot fingerprint spoofing & proxy-rotating crawl queue.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSlate,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (state.showStealthLab) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                            contentDescription = "Toggle stealth lab",
+                            tint = InkSlate,
+                        )
+                    }
+
+                    if (state.showStealthLab) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Camoufox Fingerprint Shield",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = InkObsidian,
+                                )
+                                Text(
+                                    text = "Spoofs WebGL vendor, Canvas noise, navigator.webdriver & Firefox 132 UA.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSlate,
+                                )
+                            }
+                            Switch(
+                                checked = state.camoufoxStealthShield,
+                                onCheckedChange = viewModel::toggleCamoufoxShield,
+                                modifier = Modifier.testTag("link_bypass_camoufox_switch"),
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = state.scraplingSelectorInput,
+                            onValueChange = viewModel::updateScraplingSelector,
+                            label = { Text("Scrapling Adaptive CSS Selector") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("link_bypass_scrapling_input"),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+
+                        OutlinedButton(
+                            onClick = viewModel::runScraplingSelfHealTest,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ClipperMagenta),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("link_bypass_scrapling_test_button"),
+                        ) {
+                            Text("Test Scrapling Self-Healing DOM Match", color = ClipperMagenta)
+                        }
+
+                        state.scraplingResultSummary?.let { summary ->
+                            Surface(
+                                color = ClipperEmeraldSoft,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = summary,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                                    color = InkObsidian,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = state.crawleeUrlsInput,
+                            onValueChange = viewModel::updateCrawleeUrls,
+                            label = { Text("Crawlee Request Queue (one URL per line)") },
+                            minLines = 2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("link_bypass_crawlee_urls_input"),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        OutlinedTextField(
+                            value = state.crawleeProxiesInput,
+                            onValueChange = viewModel::updateCrawleeProxies,
+                            label = { Text("Proxy Rotation List (host:port per line, optional)") },
+                            minLines = 2,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = viewModel::runCrawleeBatchQueue,
+                                enabled = !state.crawleeRunning,
+                                colors = ButtonDefaults.buttonColors(containerColor = ClipperMagenta, contentColor = StudioWhite),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("link_bypass_crawlee_run_button"),
+                            ) {
+                                Text(if (state.crawleeRunning) "Crawling..." else "Run Crawlee Queue")
+                            }
+                            OutlinedButton(
+                                onClick = { clipboard.setText(AnnotatedString(state.stealthStackCode)) },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StudioBorder),
+                            ) {
+                                Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Copy Py")
+                            }
+                        }
+
+                        if (state.crawleeResults.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                state.crawleeResults.forEach { item ->
+                                    Surface(
+                                        color = StudioSnow,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(0.75.dp, StudioBorder),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text(
+                                            text = "[${item.proxyUsed}] HTTP ${item.statusCode} • ${item.latencyMs}ms • ${item.error ?: item.title}\n${item.url}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                                            color = InkObsidian,
+                                            modifier = Modifier.padding(8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Developer Stack Code Exporter (Playwright / Puppeteer / Python BS4 / Node Cheerio)
             item {
                 StudioCard {

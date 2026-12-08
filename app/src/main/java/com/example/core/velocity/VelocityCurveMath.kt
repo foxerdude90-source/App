@@ -38,23 +38,64 @@ object VelocityCurveMath {
     }
 
     /**
-     * Evaluates a smooth, zero-overshoot C1-continuous velocity curve at normalized time [t] (0..1)
-     * using Fritsch-Carlson Monotone Cubic Hermite interpolation in log-speed space.
+     * Precomputed Fritsch-Carlson Monotone Cubic Hermite Spline (PCHIP) in log-speed space.
+     * Compiling the tangents once avoids O(samples * N) re-allocation during interactive dragging,
+     * 30 Hz preview sweeps, and 512-step numerical time-remapping integration.
      */
-    fun evaluateSplineSpeed(keyframes: List<VelocityKeyframe>, t: Float): Float {
-        if (keyframes.isEmpty()) return 1.0f
+    internal class CompiledPchipSpline(
+        private val xs: DoubleArray,
+        private val ys: DoubleArray,
+        private val h: DoubleArray,
+        private val m: DoubleArray,
+    ) {
+        fun evaluate(t: Float): Float {
+            val n = xs.size
+            if (n == 0) return 1.0f
+            if (n == 1) return exp(ys[0]).toFloat().coerceIn(MIN_SPEED, MAX_SPEED)
+
+            val clampedT = t.coerceIn(0f, 1f).toDouble()
+            if (clampedT <= xs[0]) return exp(ys[0]).toFloat().coerceIn(MIN_SPEED, MAX_SPEED)
+            if (clampedT >= xs[n - 1]) return exp(ys[n - 1]).toFloat().coerceIn(MIN_SPEED, MAX_SPEED)
+
+            // Binary search for segment containing clampedT
+            var lo = 0
+            var hi = n - 2
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                when {
+                    clampedT < xs[mid] -> hi = mid - 1
+                    clampedT > xs[mid + 1] -> lo = mid + 1
+                    else -> {
+                        lo = mid
+                        break
+                    }
+                }
+            }
+            val seg = lo.coerceIn(0, n - 2)
+            val span = h[seg]
+            val u = ((clampedT - xs[seg]) / span).coerceIn(0.0, 1.0)
+            val u2 = u * u
+            val u3 = u2 * u
+
+            val h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+            val h10 = u3 - 2.0 * u2 + u
+            val h01 = -2.0 * u3 + 3.0 * u2
+            val h11 = u3 - u2
+
+            val lnSpeed = h00 * ys[seg] + h10 * span * m[seg] + h01 * ys[seg + 1] + h11 * span * m[seg + 1]
+            return exp(lnSpeed).toFloat().coerceIn(MIN_SPEED, MAX_SPEED)
+        }
+    }
+
+    internal fun compileSpline(keyframes: List<VelocityKeyframe>): CompiledPchipSpline {
         val sorted = sanitizeKeyframes(keyframes)
-        if (sorted.size == 1) return sorted[0].speed
-
-        val clampedT = t.coerceIn(0f, 1f)
-        if (clampedT <= sorted.first().t) return sorted.first().speed
-        if (clampedT >= sorted.last().t) return sorted.last().speed
-
         val n = sorted.size
         val xs = DoubleArray(n) { sorted[it].t.toDouble() }
         val ys = DoubleArray(n) { ln(sorted[it].speed.coerceIn(MIN_SPEED, MAX_SPEED).toDouble()) }
+        if (n <= 1) {
+            return CompiledPchipSpline(xs, ys, DoubleArray(0), DoubleArray(n))
+        }
 
-        // Secant slopes
         val h = DoubleArray(n - 1)
         val delta = DoubleArray(n - 1)
         for (i in 0 until n - 1) {
@@ -92,28 +133,16 @@ object VelocityCurveMath {
                 }
             }
         }
+        return CompiledPchipSpline(xs, ys, h, m)
+    }
 
-        // Locate segment containing clampedT
-        var seg = 0
-        for (i in 0 until n - 1) {
-            if (clampedT >= xs[i] && clampedT <= xs[i + 1]) {
-                seg = i
-                break
-            }
-        }
-
-        val span = h[seg]
-        val u = ((clampedT - xs[seg]) / span).coerceIn(0.0, 1.0)
-        val u2 = u * u
-        val u3 = u2 * u
-
-        val h00 = 2.0 * u3 - 3.0 * u2 + 1.0
-        val h10 = u3 - 2.0 * u2 + u
-        val h01 = -2.0 * u3 + 3.0 * u2
-        val h11 = u3 - u2
-
-        val lnSpeed = h00 * ys[seg] + h10 * span * m[seg] + h01 * ys[seg + 1] + h11 * span * m[seg + 1]
-        return exp(lnSpeed).toFloat().coerceIn(MIN_SPEED, MAX_SPEED)
+    /**
+     * Evaluates a smooth, zero-overshoot C1-continuous velocity curve at normalized time [t] (0..1)
+     * using Fritsch-Carlson Monotone Cubic Hermite interpolation in log-speed space.
+     */
+    fun evaluateSplineSpeed(keyframes: List<VelocityKeyframe>, t: Float): Float {
+        if (keyframes.isEmpty()) return 1.0f
+        return compileSpline(keyframes).evaluate(t)
     }
 
     /**
@@ -349,9 +378,10 @@ object VelocityCurveMath {
      */
     fun sampleCurveForDisplay(keyframes: List<VelocityKeyframe>, samples: Int = 120): FloatArray {
         val count = samples.coerceAtLeast(16)
+        val spline = compileSpline(keyframes)
         return FloatArray(count) { i ->
             val t = i.toFloat() / (count - 1).toFloat()
-            evaluateSplineSpeed(keyframes, t)
+            spline.evaluate(t)
         }
     }
 
@@ -370,10 +400,11 @@ object VelocityCurveMath {
         val srcDurSec = safeSourceMs / 1000.0
         val du = 1.0 / n.toDouble()
 
-        var prevInvSpeed = 1.0 / evaluateSplineSpeed(keyframes, 0f).toDouble()
+        val spline = compileSpline(keyframes)
+        var prevInvSpeed = 1.0 / spline.evaluate(0f).toDouble()
         for (i in 1..n) {
             val u = (i.toDouble() / n.toDouble()).toFloat()
-            val curInvSpeed = 1.0 / evaluateSplineSpeed(keyframes, u).toDouble()
+            val curInvSpeed = 1.0 / spline.evaluate(u).toDouble()
             // Trapezoidal integration of 1 / v(u)
             val area = 0.5 * (prevInvSpeed + curInvSpeed) * du * srcDurSec
             cumulativeOutputSec[i] = cumulativeOutputSec[i - 1] + area

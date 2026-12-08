@@ -112,6 +112,12 @@ fun UpscaleScreen(
         if (uri != null) viewModel.loadVideo(uri)
     }
 
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.upscalePhotoWithRealEsrgan(uri)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -121,7 +127,8 @@ fun UpscaleScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 720.dp)
+                .testTag("upscale_lazy_column"),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -576,6 +583,147 @@ fun UpscaleScreen(
                                 Icon(Icons.Outlined.Close, contentDescription = "Cancel upscale", tint = ClipperRose)
                             }
                         }
+                    }
+                }
+            }
+
+            // Dedicated Real-ESRGAN / Upscayl Neural 4K Super-Resolution Section
+            item {
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Real-ESRGAN / Upscayl Neural 4K", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Local neural network super-resolution for blurry photos, anime, and video frames with zero cloud credits.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSlate,
+                            )
+                        }
+                    }
+
+                    state.neuralModels.forEach { status ->
+                        val selected = state.selectedNeuralModelId == status.spec.id
+                        Surface(
+                            color = if (selected) ClipperIndigoSoft.copy(alpha = 0.45f) else StudioSnow,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (status.isInstalled) ClipperEmerald.copy(alpha = 0.5f) else if (selected) ClipperIndigo else StudioBorder,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { viewModel.selectNeuralModel(status.spec.id) },
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(status.spec.title, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "${status.spec.libraryName} • ~${status.spec.approxSizeMb} MB • ${status.spec.license}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InkSlate,
+                                        )
+                                    }
+                                    if (status.isInstalled) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = ClipperEmerald, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            OutlinedButton(
+                                                onClick = { viewModel.deleteNeuralModel(status.spec.id) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                shape = RoundedCornerShape(8.dp),
+                                            ) {
+                                                Text("Remove", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
+                                    } else {
+                                        OutlinedButton(
+                                            onClick = { viewModel.downloadNeuralModel(status.spec.id) },
+                                            enabled = !status.isDownloading,
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.testTag("upscale_download_${status.spec.id}"),
+                                        ) {
+                                            Text(if (status.isDownloading) "${(status.downloadProgress * 100).toInt()}%" else "Download ONNX")
+                                        }
+                                    }
+                                }
+                                if (status.isDownloading) {
+                                    androidx.compose.material3.LinearProgressIndicator(
+                                        progress = { status.downloadProgress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        color = ClipperIndigo,
+                                    )
+                                    Text(status.statusNote, style = MaterialTheme.typography.labelSmall, color = ClipperIndigo)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                photoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            enabled = !state.isUpscalingPhoto,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("upscale_realesrgan_pick_photo_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ClipperMagenta),
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Upscale Photo (Real-ESRGAN)")
+                        }
+                        if (state.photoUpscaleResult != null) {
+                            OutlinedButton(
+                                onClick = viewModel::exportUpscaledPhoto,
+                                modifier = Modifier.testTag("upscale_realesrgan_export_photo_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, ClipperEmerald),
+                            ) {
+                                Text("Save PNG", color = ClipperEmerald)
+                            }
+                        }
+                    }
+
+                    if (state.isUpscalingPhoto) {
+                        StudioProgressBanner(
+                            label = state.photoUpscaleLabel.ifBlank { "Running Real-ESRGAN neural upscale..." },
+                            progress = state.photoUpscaleProgress,
+                        )
+                    }
+
+                    state.photoUpscaleResult?.let { res ->
+                        Text(
+                            text = "${res.engineLabel} • ${res.originalBitmap.width}×${res.originalBitmap.height} -> ${res.upscaledBitmap.width}×${res.upscaledBitmap.height}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            color = ClipperEmerald,
+                        )
+                        Image(
+                            bitmap = res.upscaledBitmap.asImageBitmap(),
+                            contentDescription = "Real-ESRGAN upscaled preview",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .border(1.dp, StudioBorder, RoundedCornerShape(12.dp)),
+                        )
                     }
                 }
             }

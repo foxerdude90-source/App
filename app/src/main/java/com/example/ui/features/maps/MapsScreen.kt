@@ -56,12 +56,16 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.ViewInAr
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -120,6 +124,7 @@ fun MapsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val keyboardController = LocalSoftwareKeyboardController.current
+    var showCesiumGlobe by remember { mutableStateOf(false) }
 
     val locationPermissions = rememberMapsLocationPermissionController(
         onPermissionStateChanged = viewModel::onLocationPermissionResult,
@@ -888,6 +893,17 @@ fun MapsScreen(
                                 onClick = { viewModel.setShowBookmarksSheet(!state.showBookmarksSheet) },
                             )
 
+                            MapRailIconButton(
+                                icon = Icons.Outlined.Public,
+                                contentDescription = "CesiumJS 3D Globe and deck.gl GPU layers",
+                                active = showCesiumGlobe,
+                                surfaceColor = hudSurface,
+                                contentColor = hudText,
+                                borderColor = hudBorder,
+                                tag = "maps_cesium_globe_button",
+                                onClick = { showCesiumGlobe = !showCesiumGlobe },
+                            )
+
                             // Compact Zoom +/- Pair
                             Surface(
                                 color = hudSurface,
@@ -1067,6 +1083,16 @@ fun MapsScreen(
             onSelectCategory = { cat -> viewModel.togglePoiCategory(cat) },
             onClose = { viewModel.setShowMoreCategories(false) },
         )
+
+        // 6. Photorealistic CesiumJS 3D Globe + deck.gl GPU Arc/Heatmap/Scatter Overlay
+        if (showCesiumGlobe) {
+            CesiumDeckGlobeOverlay(
+                center = state.mapCenter,
+                pois = state.searchResults,
+                routePoints = state.activeRoute?.geometry ?: emptyList(),
+                onExitGlobe = { showCesiumGlobe = false },
+            )
+        }
     }
 }
 

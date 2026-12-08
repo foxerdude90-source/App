@@ -17,7 +17,10 @@ import com.example.core.assistant.IndexedLocalDocument
 import com.example.core.assistant.LocalAssistantEngine
 import com.example.core.assistant.LocalLlmBackend
 import com.example.core.assistant.LocalLlmConfig
+import com.example.core.assistant.OpenClawTaskStep
 import com.example.core.llm.OllamaServerStatus
+import com.example.core.models.OpenSourceModelHub
+import com.example.core.storage.DevicePermissionsHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,15 +39,12 @@ enum class AssistantTab(val label: String) {
 data class LocalAssistantUiState(
     val activeTab: AssistantTab = AssistantTab.ASSISTANT,
     val promptInput: String = "",
-    val messages: List<AssistantMessage> = listOf(
-        AssistantMessage(
-            isUser = false,
-            text = "Private Local Assistant ready. Everything runs 100% on-device — search selected files, summarize documents, organize notes, run math/unit calculations, and approve actions before they run.",
-            engineTag = "Deterministic Local",
-        ),
-    ),
+    val messages: List<AssistantMessage> = emptyList(),
     val documents: List<IndexedLocalDocument> = emptyList(),
     val connectedFolders: List<ConnectedDeviceFolder> = emptyList(),
+    val discoveredDeviceFiles: List<DeviceFolderEntry> = emptyList(),
+    val hasMediaPermission: Boolean = false,
+    val hasAllFilesAccess: Boolean = false,
     val browsingFolderUri: String? = null,
     val browsingFolderName: String = "",
     val folderNavStack: List<Pair<String, String>> = emptyList(),
@@ -53,6 +53,11 @@ data class LocalAssistantUiState(
     val selectedNoteTagFilter: String = "All",
     val activeSummary: DocumentSummaryResult? = null,
     val llmConfig: LocalLlmConfig = LocalLlmConfig(),
+    val ggufInstalled: Boolean = false,
+    val ggufDownloading: Boolean = false,
+    val ggufDownloadProgress: Float = 0f,
+    val openClawGoalInput: String = "",
+    val openClawSteps: List<OpenClawTaskStep> = emptyList(),
     val isBusy: Boolean = false,
     val statusBanner: String? = null,
 )
@@ -68,14 +73,53 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
             val notes = LocalAssistantEngine.loadNotes(ctx)
             val docs = LocalAssistantEngine.loadDocuments(ctx)
             val folders = LocalAssistantEngine.listConnectedSafFolders(ctx)
+            val mediaPerm = DevicePermissionsHelper.hasMediaReadPermission(ctx)
+            val allFiles = DevicePermissionsHelper.hasAllFilesAccess()
+            val discovered = LocalAssistantEngine.discoverDeviceDocuments(ctx, maxFiles = 35)
+            val ggufReady = OpenSourceModelHub.isInstalled(ctx, OpenSourceModelHub.ID_LLAMACPP_QWEN_05B)
             _uiState.update {
                 it.copy(
                     notes = notes,
                     documents = docs,
                     connectedFolders = folders,
+                    discoveredDeviceFiles = discovered,
+                    hasMediaPermission = mediaPerm,
+                    hasAllFilesAccess = allFiles,
+                    ggufInstalled = ggufReady,
                 )
             }
         }
+    }
+
+    fun refreshDeviceFileAccess() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val mediaPerm = DevicePermissionsHelper.hasMediaReadPermission(ctx)
+            val allFiles = DevicePermissionsHelper.hasAllFilesAccess()
+            val folders = LocalAssistantEngine.listConnectedSafFolders(ctx)
+            val discovered = LocalAssistantEngine.discoverDeviceDocuments(ctx, maxFiles = 40)
+            _uiState.update {
+                it.copy(
+                    hasMediaPermission = mediaPerm,
+                    hasAllFilesAccess = allFiles,
+                    connectedFolders = folders,
+                    discoveredDeviceFiles = discovered,
+                    statusBanner = if (discovered.isNotEmpty()) {
+                        "Auto-discovered ${discovered.size} readable device file(s)."
+                    } else if (mediaPerm || allFiles) {
+                        "Storage permission active — ready to fetch device files."
+                    } else {
+                        it.statusBanner
+                    },
+                )
+            }
+        }
+    }
+
+    fun indexAllDiscoveredDeviceFiles() {
+        val entries = _uiState.value.discoveredDeviceFiles.take(25)
+        if (entries.isEmpty()) return
+        importLocalDocuments(entries.map { Uri.parse(it.uriString) })
     }
 
     fun selectTab(tab: AssistantTab) = _uiState.update { it.copy(activeTab = tab, statusBanner = null) }
@@ -470,4 +514,129 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
             )
         }
     }
+
+    fun downloadLlamaCppGgufModel() {
+        if (_uiState.value.ggufDownloading) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    ggufDownloading = true,
+                    ggufDownloadProgress = 0.02f,
+                    statusBanner = "Downloading Qwen2.5-0.5B Q4_K_M GGUF weights for llama.cpp...",
+                )
+            }
+            val spec = OpenSourceModelHub.getSpec(OpenSourceModelHub.ID_LLAMACPP_QWEN_05B)
+            val result = if (spec != null) {
+                runCatching {
+                    OpenSourceModelHub.downloadModel(
+                        context = getApplication(),
+                        spec = spec,
+                    ) { progress, detail ->
+                        _uiState.update {
+                            it.copy(
+                                ggufDownloadProgress = progress,
+                                statusBanner = detail,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Result.failure(IllegalStateException("GGUF model spec not found."))
+            }
+            _uiState.update {
+                it.copy(
+                    ggufDownloading = false,
+                    ggufInstalled = result.isSuccess,
+                    ggufDownloadProgress = if (result.isSuccess) 1f else 0f,
+                    statusBanner = result.fold(
+                        onSuccess = { file -> "GGUF ready locally: ${file.name} (${file.length() / (1024 * 1024)} MB)" },
+                        onFailure = { err -> "GGUF download failed: ${err.message}" },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun updateOpenClawGoal(goal: String) {
+        _uiState.update { it.copy(openClawGoalInput = goal) }
+    }
+
+    /**
+     * OpenClaw autonomous multi-step local task planner & executor:
+     * Decomposes a high-level goal into deterministic on-device tool steps (search -> summarize/organize -> save note).
+     */
+    fun runOpenClawAutonomousTask() {
+        val goal = _uiState.value.openClawGoalInput.trim()
+        if (goal.isEmpty() || _uiState.value.isBusy) return
+
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val initialSteps = listOf(
+                OpenClawTaskStep(1, "Search indexed files & notes for \"$goal\"", "local_search"),
+                OpenClawTaskStep(2, "Synthesize structured key findings", "tfidf_extractor"),
+                OpenClawTaskStep(3, "Commit organized OpenClaw summary note", "notes_writer"),
+            )
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    openClawSteps = initialSteps,
+                    statusBanner = "OpenClaw agent executing 3 local tool steps...",
+                )
+            }
+
+            val snapshot = _uiState.value
+            val matches = withContext(Dispatchers.Default) {
+                LocalAssistantEngine.searchDocumentsAndNotes(goal, snapshot.documents, snapshot.notes)
+            }
+            val step1Out = if (matches.isEmpty()) {
+                "0 direct file hits; using prompt context directly."
+            } else {
+                "Matched ${matches.size} local source(s): ${matches.take(3).joinToString { it.sourceTitle }}"
+            }
+            _uiState.update { st ->
+                st.copy(
+                    openClawSteps = st.openClawSteps.map {
+                        if (it.index == 1) it.copy(completed = true, output = step1Out) else it
+                    },
+                )
+            }
+
+            val synthesisBody = withContext(Dispatchers.Default) {
+                val combined = matches.take(3).joinToString("\n") { "${it.sourceTitle}: ${it.snippet}" }
+                if (combined.isNotBlank()) {
+                    val sum = LocalAssistantEngine.summarizeDocument(goal, combined, maxBullets = 4)
+                    sum.bulletPoints.joinToString("\n• ", prefix = "• ")
+                } else {
+                    "• Goal logged: $goal\n• Indexed files available: ${snapshot.documents.size}\n• Local notes available: ${snapshot.notes.size}"
+                }
+            }
+            _uiState.update { st ->
+                st.copy(
+                    openClawSteps = st.openClawSteps.map {
+                        if (it.index == 2) it.copy(completed = true, output = synthesisBody.take(160)) else it
+                    },
+                )
+            }
+
+            val newNote = AssistantNote(
+                title = "OpenClaw: ${goal.take(36)}",
+                body = synthesisBody,
+                tags = (listOf("openclaw") + LocalAssistantEngine.suggestTagsForNote(goal, synthesisBody)).distinct(),
+            )
+            val updatedNotes = listOf(newNote) + _uiState.value.notes
+            withContext(Dispatchers.IO) { LocalAssistantEngine.saveNotes(ctx, updatedNotes) }
+
+            _uiState.update { st ->
+                st.copy(
+                    isBusy = false,
+                    notes = updatedNotes,
+                    openClawSteps = st.openClawSteps.map {
+                        if (it.index == 3) it.copy(completed = true, output = "Saved note \"${newNote.title}\"") else it
+                    },
+                    statusBanner = "OpenClaw completed 3/3 autonomous steps locally.",
+                )
+            }
+        }
+    }
 }
+

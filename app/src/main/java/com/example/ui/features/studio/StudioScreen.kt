@@ -60,6 +60,10 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
+import androidx.compose.material.icons.outlined.AccountTree
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Workspaces
 import androidx.compose.material3.Button
@@ -125,8 +129,16 @@ import com.example.ui.features.vault.PersonalVaultScreen
 import com.example.ui.features.vault.PersonalVaultViewModel
 import com.example.ui.features.velocity.VelocityScreen
 import com.example.ui.features.velocity.VelocityViewModel
+import com.example.ui.features.audio.AudioStemDenoiseScreen
+import com.example.ui.features.audio.AudioStemDenoiseViewModel
+import com.example.ui.features.jsonlab.JsonLabScreen
+import com.example.ui.features.jsonlab.JsonLabViewModel
+import com.example.ui.features.videobg.VideoBgRemoverScreen
+import com.example.ui.features.videobg.VideoBgRemoverViewModel
 import com.example.ui.features.webfetch.WebFetcherScreen
 import com.example.ui.features.webfetch.WebFetcherViewModel
+import com.example.ui.features.workflow.WorkflowEngineScreen
+import com.example.ui.features.workflow.WorkflowEngineViewModel
 import com.example.ui.features.workspace.FileWorkspaceScreen
 import com.example.ui.features.workspace.FileWorkspaceViewModel
 import com.example.ui.theme.ClipperAmber
@@ -169,6 +181,10 @@ fun StudioScreen(
     pdfStudioViewModel: PdfStudioViewModel,
     personalVaultViewModel: PersonalVaultViewModel,
     fileWorkspaceViewModel: FileWorkspaceViewModel,
+    videoBgRemoverViewModel: VideoBgRemoverViewModel,
+    audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
+    jsonLabViewModel: JsonLabViewModel,
+    workflowEngineViewModel: WorkflowEngineViewModel,
     onSendUrlToDownloader: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -421,6 +437,50 @@ fun StudioScreen(
                 }
                 SongDownloaderScreen(viewModel = songDownloaderViewModel, modifier = Modifier.weight(1f))
             }
+        } else if (activeTool == StudioToolId.VIDEO_BG_REMOVER) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                VideoBgRemoverScreen(viewModel = videoBgRemoverViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.AUDIO_STEM_DENOISE) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                AudioStemDenoiseScreen(viewModel = audioStemDenoiseViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.JSON_LAB) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                JsonLabScreen(viewModel = jsonLabViewModel, modifier = Modifier.weight(1f))
+            }
+        } else if (activeTool == StudioToolId.WORKFLOW_ENGINE) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = activeTool.title,
+                        subtitle = activeTool.subtitle,
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                WorkflowEngineScreen(viewModel = workflowEngineViewModel, modifier = Modifier.weight(1f))
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -584,7 +644,11 @@ fun StudioScreen(
                         StudioToolId.SOUND_EXTRACTOR,
                         StudioToolId.SONG_DOWNLOADER,
                         StudioToolId.COMPRESSOR,
-                        StudioToolId.CAPTIONS_STUDIO -> Unit
+                        StudioToolId.CAPTIONS_STUDIO,
+                        StudioToolId.VIDEO_BG_REMOVER,
+                        StudioToolId.AUDIO_STEM_DENOISE,
+                        StudioToolId.JSON_LAB,
+                        StudioToolId.WORKFLOW_ENGINE -> Unit
                     }
                 }
             }
@@ -617,7 +681,11 @@ private fun ProLabHubGrid(
             it == StudioToolId.MAPS ||
             it == StudioToolId.MUSIC_DETECTOR ||
             it == StudioToolId.VELOCITY_STUDIO ||
-            it == StudioToolId.IMAGE_STUDIO
+            it == StudioToolId.IMAGE_STUDIO ||
+            it == StudioToolId.VIDEO_BG_REMOVER ||
+            it == StudioToolId.AUDIO_STEM_DENOISE ||
+            it == StudioToolId.JSON_LAB ||
+            it == StudioToolId.WORKFLOW_ENGINE
     }
     val rows = tools.chunked(2)
 
@@ -629,7 +697,7 @@ private fun ProLabHubGrid(
         item {
             SectionHeader(
                 title = tr("Pro Media Lab"),
-                subtitle = tr("29 offline & pro tools: Personal Intelligence Suite, Vault, PDF Studio, File Workspace & Media Lab."),
+                subtitle = tr("33 offline & open-source pro tools: BEN3 Video BG Remover, Demucs/DeepFilterNet, JSON Lab, Temporal/Firecrawl & Media Lab."),
                 accentColor = ClipperCyan,
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -690,6 +758,56 @@ private fun ProLabHubGrid(
                 isUpdating = isUpdatingEngine,
                 result = engineUpdateResult,
                 onUpdateClick = onUpdateEngine,
+            )
+        }
+
+        // Featured Open-Source Pro Tools: BEN3 Video BG Remover, Demucs/DeepFilterNet, JSON Lab, Temporal/Firecrawl
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.VIDEO_BG_REMOVER,
+                icon = Icons.Outlined.AutoFixHigh,
+                badge = "BEN3 + CLI",
+                description = "Temporal ONNX video matting (BEN3/BEN2 & MODNet), green screen/bokeh backdrops, H.264 render & CLI exporter.",
+                accent = ClipperMagenta,
+                softBg = ClipperMagentaSoft,
+                buttonTag = "studio_open_video_bg_remover_button",
+                onClick = { onSelectTool(StudioToolId.VIDEO_BG_REMOVER) },
+            )
+        }
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.AUDIO_STEM_DENOISE,
+                icon = Icons.Outlined.Equalizer,
+                badge = "DEMUCS + DFN",
+                description = "4-stem audio separation (Vocals, Drums, Bass, Other) & real-time DeepFilterNet spectral voice denoiser.",
+                accent = ClipperEmerald,
+                softBg = ClipperEmeraldSoft,
+                buttonTag = "studio_open_audio_stem_denoise_button",
+                onClick = { onSelectTool(StudioToolId.AUDIO_STEM_DENOISE) },
+            )
+        }
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.JSON_LAB,
+                icon = Icons.Outlined.DataObject,
+                badge = "JQ + GRON",
+                description = "simdjson/orjson tape scanner, jq pipe filters, gron/--ungron flattener & json_repair for broken LLM JSON.",
+                accent = ClipperIndigo,
+                softBg = ClipperIndigoSoft,
+                buttonTag = "studio_open_json_lab_button",
+                onClick = { onSelectTool(StudioToolId.JSON_LAB) },
+            )
+        }
+        item {
+            FeaturedProToolBanner(
+                tool = StudioToolId.WORKFLOW_ENGINE,
+                icon = Icons.Outlined.AccountTree,
+                badge = "TEMPORAL",
+                description = "Firecrawl web-to-Markdown extractor + crash-safe Temporal durable checkpointed pipelines with retries.",
+                accent = ClipperAmber,
+                softBg = ClipperAmberSoft,
+                buttonTag = "studio_open_workflow_engine_button",
+                onClick = { onSelectTool(StudioToolId.WORKFLOW_ENGINE) },
             )
         }
 
@@ -1375,6 +1493,10 @@ private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color
     StudioToolId.FORENSICS -> Triple(Icons.Outlined.Security, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.COMPRESSOR -> Triple(Icons.Outlined.Compress, ClipperAmber, ClipperAmberSoft)
     StudioToolId.CAPTIONS_STUDIO -> Triple(Icons.Outlined.Subtitles, ClipperIndigo, ClipperIndigoSoft)
+    StudioToolId.VIDEO_BG_REMOVER -> Triple(Icons.Outlined.AutoFixHigh, ClipperMagenta, ClipperMagentaSoft)
+    StudioToolId.AUDIO_STEM_DENOISE -> Triple(Icons.Outlined.Equalizer, ClipperEmerald, ClipperEmeraldSoft)
+    StudioToolId.JSON_LAB -> Triple(Icons.Outlined.DataObject, ClipperIndigo, ClipperIndigoSoft)
+    StudioToolId.WORKFLOW_ENGINE -> Triple(Icons.Outlined.AccountTree, ClipperAmber, ClipperAmberSoft)
 }
 
 @Composable

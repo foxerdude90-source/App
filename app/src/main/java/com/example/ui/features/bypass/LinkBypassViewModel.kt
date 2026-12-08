@@ -8,6 +8,7 @@ import com.example.core.bypass.BypassStackMode
 import com.example.core.bypass.ExportScriptStack
 import com.example.core.bypass.LinkBypassEngine
 import com.example.core.bypass.LinkBypassResult
+import com.example.core.bypass.StealthScrapeEngines
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,6 +22,7 @@ data class LinkBypassUiState(
     val stackMode: BypassStackMode = BypassStackMode.AUTO_HYBRID,
     val blockAdsAndTrackers: Boolean = true,
     val blockHeavyMedia: Boolean = true,
+    val camoufoxStealthShield: Boolean = true,
     val headlessTimeoutSec: Int = 10,
     val isRunning: Boolean = false,
     val liveStatus: String = "",
@@ -29,11 +31,24 @@ data class LinkBypassUiState(
     val errorMessage: String? = null,
     val selectedExportStack: ExportScriptStack = ExportScriptStack.PLAYWRIGHT_JS,
     val showCodeExporter: Boolean = false,
+    // Next-Gen Stealth Panel (Scrapling + Camoufox + Crawlee)
+    val showStealthLab: Boolean = false,
+    val scraplingSelectorInput: String = ".price-tag",
+    val scraplingResultSummary: String? = null,
+    val crawleeUrlsInput: String = "",
+    val crawleeProxiesInput: String = "",
+    val crawleeRunning: Boolean = false,
+    val crawleeResults: List<StealthScrapeEngines.CrawlQueueItemResult> = emptyList(),
 ) {
     val exportedScriptCode: String
         get() = AdTrackerBlocklist.generateExportScript(
             targetUrl = urlInput.ifBlank { result?.originalUrl.orEmpty() },
             stack = selectedExportStack,
+        )
+
+    val stealthStackCode: String
+        get() = StealthScrapeEngines.buildNextGenStealthScript(
+            targetUrl = urlInput.ifBlank { result?.originalUrl.orEmpty() },
         )
 }
 
@@ -62,6 +77,74 @@ class LinkBypassViewModel(application: Application) : AndroidViewModel(applicati
 
     fun toggleBlockHeavyMedia(enabled: Boolean) {
         _uiState.update { it.copy(blockHeavyMedia = enabled) }
+    }
+
+    fun toggleCamoufoxShield(enabled: Boolean) {
+        _uiState.update { it.copy(camoufoxStealthShield = enabled) }
+    }
+
+    fun toggleStealthLab() {
+        _uiState.update { it.copy(showStealthLab = !it.showStealthLab) }
+    }
+
+    fun updateScraplingSelector(selector: String) {
+        _uiState.update { it.copy(scraplingSelectorInput = selector) }
+    }
+
+    fun updateCrawleeUrls(raw: String) {
+        _uiState.update { it.copy(crawleeUrlsInput = raw) }
+    }
+
+    fun updateCrawleeProxies(raw: String) {
+        _uiState.update { it.copy(crawleeProxiesInput = raw) }
+    }
+
+    fun runScraplingSelfHealTest() {
+        val selector = _uiState.value.scraplingSelectorInput.trim().ifEmpty { ".price-tag" }
+        val originalHtml = """
+            <html><body><main><section class="card">
+              <span class="price-tag" data-currency="USD">$49.99 Special Offer</span>
+            </section></main></body></html>
+        """.trimIndent()
+        val redesignedHtml = """
+            <html><body><main><div class="new-v2-wrapper">
+              <span class="obf-x91a" data-currency="USD">$49.99 Special Offer</span>
+            </div></main></body></html>
+        """.trimIndent()
+        val fp = StealthScrapeEngines.captureElementFingerprint(originalHtml, selector)
+            ?: StealthScrapeEngines.captureElementFingerprint(originalHtml, ".price-tag")
+        val match = fp?.let { StealthScrapeEngines.findAdaptiveElement(redesignedHtml, it) }
+        _uiState.update {
+            it.copy(
+                scraplingResultSummary = match?.let { m ->
+                    "${m.explanation} Extracted: \"${m.extractedText}\""
+                } ?: "No matching element found for '$selector'."
+            )
+        }
+    }
+
+    fun runCrawleeBatchQueue() {
+        val st = _uiState.value
+        val urls = st.crawleeUrlsInput.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .ifEmpty { listOfNotNull(st.urlInput.trim().takeIf { it.isNotEmpty() }) }
+        if (urls.isEmpty() || st.crawleeRunning) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(crawleeRunning = true, crawleeResults = emptyList()) }
+            val results = StealthScrapeEngines.runCrawleeQueue(
+                urls = urls,
+                proxyListRaw = st.crawleeProxiesInput,
+                useCamoufoxUserAgent = st.camoufoxStealthShield,
+            ) { done, total, item ->
+                _uiState.update { s ->
+                    s.copy(
+                        liveStatus = "Crawlee queue $done/$total • ${item.proxyUsed} • HTTP ${item.statusCode}",
+                        crawleeResults = s.crawleeResults + item,
+                    )
+                }
+            }
+            _uiState.update { it.copy(crawleeRunning = false, crawleeResults = results, liveStatus = "") }
+        }
     }
 
     fun setHeadlessTimeoutSec(seconds: Int) {
@@ -94,7 +177,7 @@ class LinkBypassViewModel(application: Application) : AndroidViewModel(applicati
             _uiState.update {
                 it.copy(
                     isRunning = true,
-                    liveStatus = "Initializing ${current.stackMode.label}...",
+                    liveStatus = "Initializing ${current.stackMode.label}${if (current.camoufoxStealthShield) " + Camoufox Stealth" else ""}...",
                     errorMessage = null,
                     result = null,
                 )
@@ -147,3 +230,4 @@ class LinkBypassViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 }
+

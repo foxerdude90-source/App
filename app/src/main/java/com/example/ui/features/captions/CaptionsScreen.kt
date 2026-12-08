@@ -274,7 +274,11 @@ fun CaptionsScreen(
                         }
 
                         // Synchronized Rich Multi-Color Caption Overlay
-                        val previewText = state.activePreviewCue?.text ?: state.scriptInput
+                        val previewText = if (state.selectedVideo != null) {
+                            state.activePreviewCue?.text.orEmpty()
+                        } else {
+                            state.activePreviewCue?.text ?: state.scriptInput
+                        }
                         if (previewText.isNotBlank()) {
                             LiveRichCaptionOverlay(
                                 text = previewText,
@@ -283,6 +287,170 @@ fun CaptionsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Voice-to-Caption Synchronization Studio (Whisper ASR + Acoustic VAD Alignment)
+            item {
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Voice-to-Caption Sync", style = MaterialTheme.typography.titleMedium)
+                        Surface(
+                            color = if (state.isWhisperInstalled) ClipperEmeraldSoft else ClipperCyanSoft,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = if (state.isWhisperInstalled) "Whisper Ready" else "VAD + Whisper",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.isWhisperInstalled) ClipperEmerald else ClipperCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = state.activeSyncEngineLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSlate,
+                    )
+
+                    if (state.waveformEnvelope.isNotEmpty()) {
+                        androidx.compose.foundation.Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(StudioSnow)
+                                .border(1.dp, StudioBorder, RoundedCornerShape(10.dp))
+                                .testTag("captions_waveform_bar"),
+                        ) {
+                            val durMs = (state.selectedVideo?.durationMs ?: 1L).coerceAtLeast(1L).toFloat()
+                            // Highlight detected spoken voice bursts
+                            state.speechRegions.forEach { reg ->
+                                val x0 = (reg.startMs / durMs).coerceIn(0f, 1f) * size.width
+                                val x1 = (reg.endMs / durMs).coerceIn(0f, 1f) * size.width
+                                drawRect(
+                                    color = ClipperEmerald.copy(alpha = 0.22f),
+                                    topLeft = Offset(x0, 0f),
+                                    size = androidx.compose.ui.geometry.Size((x1 - x0).coerceAtLeast(2f), size.height),
+                                )
+                            }
+                            // Draw real audio amplitude bars
+                            val barW = size.width / state.waveformEnvelope.size.coerceAtLeast(1)
+                            state.waveformEnvelope.forEachIndexed { idx, amp ->
+                                val h = (amp * size.height * 0.85f).coerceAtLeast(3f)
+                                drawRect(
+                                    color = ClipperIndigo.copy(alpha = 0.82f),
+                                    topLeft = Offset(idx * barW + 1f, (size.height - h) / 2f),
+                                    size = androidx.compose.ui.geometry.Size((barW - 2f).coerceAtLeast(1.5f), h),
+                                )
+                            }
+                            // Live playback cursor
+                            val playX = (state.playbackPositionMs / durMs).coerceIn(0f, 1f) * size.width
+                            drawLine(
+                                color = ClipperRose,
+                                start = Offset(playX, 0f),
+                                end = Offset(playX, size.height),
+                                strokeWidth = 3f,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = viewModel::autoTranscribeVideoSpeech,
+                            enabled = !state.isSyncingVoice && !state.isExporting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("captions_whisper_transcribe_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (state.isWhisperInstalled) "Auto-Transcribe Voice" else "Whisper Auto-Caption",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::syncScriptToVideoVoice,
+                            enabled = !state.isSyncingVoice && !state.isExporting,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("captions_vad_sync_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ClipperCyan),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Outlined.Subtitles, contentDescription = null, tint = ClipperCyan, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Script to Voice", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                        }
+                    }
+
+                    // Fine-Tuning Timing Offset & Words/Cue controls
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Sync Offset: ${if (state.syncOffsetMs >= 0) "+" else ""}${state.syncOffsetMs} ms",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMono),
+                            color = InkObsidian,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf(-100L to "-100", -50L to "-50", 50L to "+50", 100L to "+100").forEach { (delta, lbl) ->
+                                ChoicePill(
+                                    text = lbl,
+                                    selected = false,
+                                    onClick = { viewModel.nudgeAllCues(delta) },
+                                    accentColor = ClipperCyan,
+                                    accentSoft = ClipperCyanSoft,
+                                    tag = "captions_nudge_$delta",
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Words per Cue", style = MaterialTheme.typography.labelMedium, color = InkSlate)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(3, 4, 5, 6).forEach { count ->
+                                ChoicePill(
+                                    text = "$count",
+                                    selected = state.wordsPerCue == count,
+                                    onClick = { viewModel.setWordsPerCue(count) },
+                                    accentColor = ClipperIndigo,
+                                    accentSoft = ClipperIndigoSoft,
+                                    tag = "captions_wpc_$count",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (state.isSyncingVoice) {
+                item {
+                    StudioProgressBanner(
+                        label = state.syncStatusLabel.ifBlank { "Syncing captions with voice..." },
+                        progress = state.syncProgress,
+                    )
                 }
             }
 

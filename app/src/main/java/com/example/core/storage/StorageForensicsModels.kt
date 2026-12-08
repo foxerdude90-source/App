@@ -1,5 +1,6 @@
 package com.example.core.storage
 
+import android.net.Uri
 import java.util.Locale
 import java.util.UUID
 
@@ -25,7 +26,14 @@ data class ScannedFileEntry(
     val category: StorageCategory,
     val isHidden: Boolean = name.startsWith("."),
     val sha256: String? = null,
-)
+    val isMediaStoreUri: Boolean = false,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val dHash: Long? = null,
+) {
+    val pixelArea: Long
+        get() = widthPx.toLong() * heightPx.toLong()
+}
 
 data class DuplicateFileGroup(
     val sha256: String,
@@ -35,6 +43,21 @@ data class DuplicateFileGroup(
     val reclaimableBytes: Long
         get() = sizeBytes * (files.size - 1).coerceAtLeast(0)
 }
+
+data class SimilarPhotoGroup(
+    val id: String,
+    val similarityPercent: Int,
+    val files: List<ScannedFileEntry>,
+) {
+    val reclaimableBytes: Long
+        get() = files.drop(1).sumOf { it.sizeBytes }
+}
+
+data class SafeCleanupResult(
+    val deletedCount: Int,
+    val reclaimedBytes: Long,
+    val pendingMediaStoreDeleteUris: List<Uri> = emptyList(),
+)
 
 data class StorageVolumeStats(
     val totalBytes: Long = 0L,
@@ -61,8 +84,12 @@ data class StorageForensicReport(
     val largeFiles: List<ScannedFileEntry> = emptyList(),
     val oldUnusedFiles: List<ScannedFileEntry> = emptyList(),
     val duplicateGroups: List<DuplicateFileGroup> = emptyList(),
+    val similarPhotoGroups: List<SimilarPhotoGroup> = emptyList(),
+    val apkAndJunkFiles: List<ScannedFileEntry> = emptyList(),
     val scannedTotalBytes: Long = 0L,
     val totalReclaimableDuplicateBytes: Long = 0L,
+    val totalReclaimableSimilarBytes: Long = 0L,
+    val mediaStoreFileCount: Int = 0,
 )
 
 fun formatByteSize(bytes: Long): String {

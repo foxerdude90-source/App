@@ -1,9 +1,12 @@
 package com.example.core.gallerymemory
 
+import android.content.ContentUris
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.google.mlkit.vision.common.InputImage
@@ -41,7 +44,8 @@ object GalleryOcrMemoryEngine {
     private val URL_REGEX = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
     private val EMAIL_REGEX = Regex("""[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}""")
     private val PHONE_REGEX = Regex("""(?:\+?\d{1,3}[\s-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}""")
-    private val CODE_REGEX = Regex("""\b(?:ORD|INV|TRK|SKU|REF|OTP|TXN)[-#:\s]?[A-Z0-9]{4,14}\b""", RegexOption.IGNORE_CASE)
+    private val CODE_REGEX = Regex("""\b(?:ORD|INV|TRK|SKU|REF|OTP|TXN|AWB|PNR)[-#:\s]?[A-Z0-9]{4,14}\b""", RegexOption.IGNORE_CASE)
+    private val OTP_CONTEXT_REGEX = Regex("""(?i)\b(?:otp|verification\s+code|passcode|security\s+code|pin|coupon|promo(?:\s+code)?)\s*(?:is|:|#|-)?\s*([A-Z0-9][A-Z0-9-]{3,14})\b""")
 
     /**
      * Deterministically extracts structured entities and assigns smart collections from OCR text.
@@ -58,7 +62,9 @@ object GalleryOcrMemoryEngine {
         val urls = URL_REGEX.findAll(text).map { it.value.trim() }.distinct().take(8).toList()
         val emails = EMAIL_REGEX.findAll(text).map { it.value.trim() }.distinct().take(8).toList()
         val phones = PHONE_REGEX.findAll(text).map { it.value.trim() }.distinct().take(8).toList()
-        val codes = CODE_REGEX.findAll(text).map { it.value.trim() }.distinct().take(8).toList()
+        val directCodes = CODE_REGEX.findAll(text).map { it.value.trim() }.filter { it.any(Char::isDigit) }
+        val otpCodes = OTP_CONTEXT_REGEX.findAll(text).map { it.groupValues[1].trim() }.filter { it.any(Char::isDigit) }
+        val codes = (directCodes + otpCodes).distinct().take(10).toList()
 
         val lower = text.lowercase(Locale.US)
         val collections = linkedSetOf<MemoryCollection>()
@@ -143,6 +149,105 @@ object GalleryOcrMemoryEngine {
             }
         }
         results
+    }
+
+    /**
+     * Automatically queries device gallery photos directly via MediaStore.Images without manual
+     * folder picking once READ_MEDIA_IMAGES (API 33+) or READ_EXTERNAL_STORAGE (API <= 32) is granted.
+     */
+    suspend fun queryDeviceGalleryPhotos(
+        context: Context,
+        albumFilter: String? = null,
+        maxImages: Int = 500,
+    ): List<DeviceGalleryPhoto> = withContext(Dispatchers.IO) {
+        val collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val projection = mutableListOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.DATE_ADDED,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection += MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        }
+        val selection = if (!albumFilter.isNullOrBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            "${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} = ?"
+        } else {
+            null
+        }
+        val selectionArgs = if (selection != null) arrayOf(albumFilter!!) else null
+
+        val photos = mutableListOf<DeviceGalleryPhoto>()
+        runCatching {
+            context.contentResolver.query(
+                collection,
+                projection.toTypedArray(),
+                selection,
+                selectionArgs,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC",
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Images.Media._ID)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Images.Media.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Images.Media.SIZE)
+                val dateIdx = cursor.getColumnIndex(MediaStore.Images.Media.DATE_ADDED)
+                val bucketIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+                } else {
+                    -1
+                }
+                while (cursor.moveToNext() && photos.size < maxImages) {
+                    if (idIdx < 0) break
+                    val rowId = cursor.getLong(idIdx)
+                    val uri = ContentUris.withAppendedId(collection, rowId)
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } else null
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val dateAdded = if (dateIdx >= 0 && !cursor.isNull(dateIdx)) cursor.getLong(dateIdx) * 1000L else System.currentTimeMillis()
+                    val bucket = if (bucketIdx >= 0) cursor.getString(bucketIdx)?.takeIf { it.isNotBlank() } else null
+                    val resolvedAlbum = bucket ?: "Gallery"
+                    if (!albumFilter.isNullOrBlank() && selection == null && !resolvedAlbum.equals(albumFilter, ignoreCase = true)) {
+                        continue
+                    }
+                    photos += DeviceGalleryPhoto(
+                        uri = uri,
+                        displayName = name ?: "IMG_$rowId.jpg",
+                        albumName = resolvedAlbum,
+                        sizeBytes = size,
+                        dateAddedMs = dateAdded,
+                    )
+                }
+            }
+        }
+        photos
+    }
+
+    fun summarizeAlbums(photos: List<DeviceGalleryPhoto>): List<GalleryAlbumSummary> =
+        photos.groupBy { it.albumName }
+            .map { (album, list) -> GalleryAlbumSummary(albumName = album, photoCount = list.size) }
+            .sortedWith(
+                compareByDescending<GalleryAlbumSummary> { it.albumName.equals("Screenshots", ignoreCase = true) }
+                    .thenByDescending { it.photoCount },
+            )
+
+    fun buildOcrDigestReport(memories: List<IndexedImageMemory>): String = buildString {
+        appendLine("# Clipper Gallery OCR & Visual Memory Digest")
+        appendLine("Total indexed images: ${memories.size}")
+        appendLine()
+        memories.forEachIndexed { idx, mem ->
+            appendLine("## ${idx + 1}. ${mem.displayName} (${mem.folderName})")
+            appendLine("Collections: ${mem.collections.joinToString(", ") { it.label }}")
+            if (mem.entities.amounts.isNotEmpty()) appendLine("Amounts: ${mem.entities.amounts.joinToString(", ")}")
+            if (mem.entities.dates.isNotEmpty()) appendLine("Dates: ${mem.entities.dates.joinToString(", ")}")
+            if (mem.entities.codes.isNotEmpty()) appendLine("Codes/OTPs: ${mem.entities.codes.joinToString(", ")}")
+            if (mem.entities.phones.isNotEmpty()) appendLine("Phones: ${mem.entities.phones.joinToString(", ")}")
+            if (mem.entities.emails.isNotEmpty()) appendLine("Emails: ${mem.entities.emails.joinToString(", ")}")
+            if (mem.entities.urls.isNotEmpty()) appendLine("URLs: ${mem.entities.urls.joinToString(", ")}")
+            if (mem.entities.addresses.isNotEmpty()) appendLine("Addresses: ${mem.entities.addresses.joinToString(" | ")}")
+            appendLine()
+            appendLine(mem.extractedText.ifBlank { "(No text detected)" })
+            appendLine()
+            appendLine("---")
+            appendLine()
+        }
     }
 
     /**

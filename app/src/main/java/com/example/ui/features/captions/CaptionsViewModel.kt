@@ -10,13 +10,17 @@ import com.example.core.captions.CaptionAlignment
 import com.example.core.captions.CaptionBitmapRenderer
 import com.example.core.captions.CaptionCue
 import com.example.core.captions.CaptionStyle
+import com.example.core.captions.DecodedAudioTrack
+import com.example.core.captions.SpeechRegion
 import com.example.core.captions.SubtitleCodec
+import com.example.core.captions.VideoSpeechSyncEngine
 import com.example.core.media.DirectMediaFetcher
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.ProbedMediaInfo
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
 import com.example.core.media.VideoProcessingEngine
+import com.example.core.models.OpenSourceModelHub
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,6 +43,15 @@ data class CaptionsUiState(
     ),
     val selectedCueId: Long = 1L,
     val style: CaptionStyle = CaptionStyle(),
+    val wordsPerCue: Int = 5,
+    val syncOffsetMs: Long = 0L,
+    val speechRegions: List<SpeechRegion> = emptyList(),
+    val waveformEnvelope: List<Float> = emptyList(),
+    val isWhisperInstalled: Boolean = false,
+    val isSyncingVoice: Boolean = false,
+    val syncProgress: Float = 0f,
+    val syncStatusLabel: String = "",
+    val activeSyncEngineLabel: String = "Attach a video to auto-sync with spoken voice",
     val isDictating: Boolean = false,
     val isExporting: Boolean = false,
     val exportProgress: Float = 0f,
@@ -49,8 +62,8 @@ data class CaptionsUiState(
     val activePreviewCue: CaptionCue?
         get() {
             if (selectedVideo != null) {
-                val atTime = cues.firstOrNull { playbackPositionMs in it.startMs..it.endMs }
-                if (atTime != null) return atTime
+                // Strictly show caption ONLY during its synchronized speech window (clean silence during pauses)
+                return cues.firstOrNull { playbackPositionMs in it.startMs..it.endMs }
             }
             return cues.firstOrNull { it.id == selectedCueId } ?: cues.firstOrNull()
         }
@@ -59,38 +72,291 @@ data class CaptionsUiState(
 class CaptionsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val inspector = DirectMediaFetcher()
-    private val _uiState = MutableStateFlow(CaptionsUiState())
+    private val _uiState = MutableStateFlow(
+        CaptionsUiState(
+            isWhisperInstalled = OpenSourceModelHub.isInstalled(application, OpenSourceModelHub.ID_WHISPER_TINY_EN),
+        )
+    )
     val uiState: StateFlow<CaptionsUiState> = _uiState.asStateFlow()
+
+    private var cachedAudioTrack: DecodedAudioTrack? = null
 
     fun selectVideoUri(uri: Uri) {
         viewModelScope.launch {
+            cachedAudioTrack = null
+            _uiState.update {
+                it.copy(
+                    isSyncingVoice = true,
+                    syncProgress = 0.05f,
+                    syncStatusLabel = "Extracting video audio track for voice sync...",
+                    errorMessage = null,
+                )
+            }
             try {
                 val info = inspector.inspectLocalUri(getApplication(), uri)
-                val duration = info.durationMs.takeIf { it > 0L } ?: 10_000L
-                val redistributed = if (_uiState.value.scriptInput.isNotBlank()) {
-                    SubtitleCodec.autoDistributeScript(_uiState.value.scriptInput, duration)
-                } else {
-                    _uiState.value.cues
-                }
                 _uiState.update {
                     it.copy(
                         selectedVideo = info,
-                        cues = redistributed,
-                        selectedCueId = redistributed.firstOrNull()?.id ?: 1L,
                         playbackPositionMs = 0L,
+                        syncOffsetMs = 0L,
+                    )
+                }
+
+                // Decode real video PCM audio and locate exact spoken voice bursts
+                val decoded = VideoSpeechSyncEngine.decodeVideoAudioToPcm16k(
+                    context = getApplication(),
+                    videoUri = uri,
+                    onProgress = { p ->
+                        _uiState.update {
+                            it.copy(
+                                syncProgress = 0.1f + p * 0.6f,
+                                syncStatusLabel = "Analyzing voice activity in audio track...",
+                            )
+                        }
+                    },
+                )
+                cachedAudioTrack = decoded
+
+                val whisperReady = OpenSourceModelHub.isInstalled(
+                    getApplication(),
+                    OpenSourceModelHub.ID_WHISPER_TINY_EN,
+                )
+                if (whisperReady) {
+                    val result = VideoSpeechSyncEngine.transcribeVideoWithWhisper(
+                        context = getApplication(),
+                        decoded = decoded,
+                        wordsPerCue = _uiState.value.wordsPerCue,
+                        onProgress = { p, msg ->
+                            _uiState.update {
+                                it.copy(syncProgress = 0.7f + p * 0.3f, syncStatusLabel = msg)
+                            }
+                        },
+                    )
+                    if (result.cues.isNotEmpty()) {
+                        _uiState.update {
+                            it.copy(
+                                scriptInput = result.transcript,
+                                cues = result.cues,
+                                selectedCueId = result.cues.first().id,
+                                speechRegions = decoded.speechRegions,
+                                waveformEnvelope = decoded.waveformEnvelope,
+                                isWhisperInstalled = true,
+                                isSyncingVoice = false,
+                                syncProgress = 1f,
+                                syncStatusLabel = "",
+                                activeSyncEngineLabel = "Whisper ASR • ${result.cues.size} voice-synced cues (${decoded.speechRegions.size} speech bursts)",
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                // Instant zero-download Acoustic VAD alignment to exact spoken regions
+                val aligned = if (_uiState.value.scriptInput.isNotBlank()) {
+                    VideoSpeechSyncEngine.alignScriptToSpeechRegions(
+                        script = _uiState.value.scriptInput,
+                        speechRegions = decoded.speechRegions,
+                        totalDurationMs = decoded.durationMs.coerceAtLeast(info.durationMs),
+                        wordsPerCue = _uiState.value.wordsPerCue,
+                    )
+                } else {
+                    _uiState.value.cues
+                }
+
+                _uiState.update {
+                    it.copy(
+                        cues = aligned,
+                        selectedCueId = aligned.firstOrNull()?.id ?: 1L,
+                        speechRegions = decoded.speechRegions,
+                        waveformEnvelope = decoded.waveformEnvelope,
+                        isWhisperInstalled = whisperReady,
+                        isSyncingVoice = false,
+                        syncProgress = 1f,
+                        syncStatusLabel = "",
+                        activeSyncEngineLabel = "Acoustic VAD Voice Sync • ${decoded.speechRegions.size} spoken regions detected",
                         errorMessage = null,
                     )
                 }
             } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isSyncingVoice = false, syncProgress = 0f, syncStatusLabel = "") }
                 throw ce
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = e.message ?: "Failed to load video.") }
+                _uiState.update {
+                    it.copy(
+                        isSyncingVoice = false,
+                        syncProgress = 0f,
+                        syncStatusLabel = "",
+                        errorMessage = e.message ?: "Failed to analyze video voice track.",
+                    )
+                }
             }
         }
     }
 
+    /**
+     * Downloads Whisper Tiny.en (Sherpa-ONNX) if needed and transcribes the EXACT spoken words
+     * from the attached video synced tightly to the audio track.
+     */
+    fun autoTranscribeVideoSpeech() {
+        val video = _uiState.value.selectedVideo
+        val uri = video?.localUri
+        if (uri == null) {
+            _uiState.update { it.copy(errorMessage = "Attach a video first to transcribe its spoken voice.") }
+            return
+        }
+        val context = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSyncingVoice = true,
+                    syncProgress = 0.02f,
+                    syncStatusLabel = "Preparing Whisper Tiny.en ASR...",
+                    errorMessage = null,
+                )
+            }
+            try {
+                val spec = OpenSourceModelHub.getSpec(OpenSourceModelHub.ID_WHISPER_TINY_EN)
+                    ?: error("Whisper model spec not found.")
+                if (!OpenSourceModelHub.isInstalled(context, spec.id)) {
+                    OpenSourceModelHub.downloadModel(context, spec) { frac, label ->
+                        _uiState.update {
+                            it.copy(syncProgress = frac * 0.55f, syncStatusLabel = label)
+                        }
+                    }
+                }
+                _uiState.update { it.copy(isWhisperInstalled = true) }
+
+                val decoded = cachedAudioTrack ?: VideoSpeechSyncEngine.decodeVideoAudioToPcm16k(
+                    context = context,
+                    videoUri = uri,
+                    onProgress = { p ->
+                        _uiState.update {
+                            it.copy(syncProgress = 0.55f + p * 0.15f, syncStatusLabel = "Decoding 16 kHz voice track...")
+                        }
+                    },
+                ).also { cachedAudioTrack = it }
+
+                val result = VideoSpeechSyncEngine.transcribeVideoWithWhisper(
+                    context = context,
+                    decoded = decoded,
+                    wordsPerCue = _uiState.value.wordsPerCue,
+                    onProgress = { p, msg ->
+                        _uiState.update {
+                            it.copy(syncProgress = 0.70f + p * 0.30f, syncStatusLabel = msg)
+                        }
+                    },
+                )
+                if (result.cues.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isSyncingVoice = false,
+                            syncProgress = 0f,
+                            errorMessage = "No clear spoken words detected in the audio track.",
+                        )
+                    }
+                    return@launch
+                }
+                _uiState.update {
+                    it.copy(
+                        scriptInput = result.transcript,
+                        cues = result.cues,
+                        selectedCueId = result.cues.first().id,
+                        speechRegions = result.speechRegions,
+                        waveformEnvelope = result.waveformEnvelope,
+                        syncOffsetMs = 0L,
+                        isSyncingVoice = false,
+                        syncProgress = 1f,
+                        syncStatusLabel = "",
+                        activeSyncEngineLabel = "Whisper ASR • ${result.cues.size} exact spoken cues synced",
+                    )
+                }
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isSyncingVoice = false, syncProgress = 0f, syncStatusLabel = "") }
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isSyncingVoice = false,
+                        syncProgress = 0f,
+                        syncStatusLabel = "",
+                        errorMessage = e.message ?: "Whisper transcription failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Aligns the current script directly onto the video's detected spoken voice bursts (zero download).
+     */
+    fun syncScriptToVideoVoice() {
+        val script = _uiState.value.scriptInput.trim()
+        if (script.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "Enter a script or transcribe speech first.") }
+            return
+        }
+        val decoded = cachedAudioTrack
+        val durationMs = decoded?.durationMs
+            ?: _uiState.value.selectedVideo?.durationMs?.takeIf { it > 0L }
+            ?: (script.split(Regex("\\s+")).size * 520L).coerceAtLeast(4000L)
+        val aligned = if (decoded != null && decoded.speechRegions.isNotEmpty()) {
+            VideoSpeechSyncEngine.alignScriptToSpeechRegions(
+                script = script,
+                speechRegions = decoded.speechRegions,
+                totalDurationMs = durationMs,
+                wordsPerCue = _uiState.value.wordsPerCue,
+            )
+        } else {
+            SubtitleCodec.autoDistributeScript(script, durationMs, wordsPerCue = _uiState.value.wordsPerCue)
+        }
+        val shifted = if (_uiState.value.syncOffsetMs != 0L) {
+            VideoSpeechSyncEngine.shiftCues(aligned, _uiState.value.syncOffsetMs)
+        } else {
+            aligned
+        }
+        _uiState.update {
+            it.copy(
+                cues = shifted,
+                selectedCueId = shifted.firstOrNull()?.id ?: 1L,
+                activeSyncEngineLabel = if (decoded != null && decoded.speechRegions.isNotEmpty()) {
+                    "Acoustic VAD Locked • ${shifted.size} cues aligned to ${decoded.speechRegions.size} voice bursts"
+                } else {
+                    "Timed ${shifted.size} cues"
+                },
+                errorMessage = null,
+            )
+        }
+    }
+
+    fun setWordsPerCue(count: Int) {
+        val clamped = count.coerceIn(2, 8)
+        _uiState.update { it.copy(wordsPerCue = clamped) }
+        if (_uiState.value.scriptInput.isNotBlank()) {
+            syncScriptToVideoVoice()
+        }
+    }
+
+    fun nudgeAllCues(deltaMs: Long) {
+        _uiState.update { state ->
+            state.copy(
+                cues = VideoSpeechSyncEngine.shiftCues(state.cues, deltaMs),
+                syncOffsetMs = state.syncOffsetMs + deltaMs,
+            )
+        }
+    }
+
     fun clearVideo() {
-        _uiState.update { it.copy(selectedVideo = null, playbackPositionMs = 0L) }
+        cachedAudioTrack = null
+        _uiState.update {
+            it.copy(
+                selectedVideo = null,
+                playbackPositionMs = 0L,
+                speechRegions = emptyList(),
+                waveformEnvelope = emptyList(),
+                syncOffsetMs = 0L,
+                activeSyncEngineLabel = "Attach a video to auto-sync with spoken voice",
+            )
+        }
     }
 
     fun onPlaybackPositionChanged(positionMs: Long) {
@@ -102,21 +368,7 @@ class CaptionsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun generateCuesFromScript() {
-        val script = _uiState.value.scriptInput.trim()
-        if (script.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "Enter or dictate caption text first.") }
-            return
-        }
-        val durationMs = _uiState.value.selectedVideo?.durationMs?.takeIf { it > 0L }
-            ?: (script.split(Regex("\\s+")).size * 520L).coerceAtLeast(4000L)
-        val generated = SubtitleCodec.autoDistributeScript(script, durationMs, wordsPerCue = 5)
-        _uiState.update {
-            it.copy(
-                cues = generated,
-                selectedCueId = generated.firstOrNull()?.id ?: 1L,
-                errorMessage = null,
-            )
-        }
+        syncScriptToVideoVoice()
     }
 
     fun appendDictatedText(recognizedText: String) {
@@ -129,7 +381,7 @@ class CaptionsViewModel(application: Application) : AndroidViewModel(application
             append(recognizedText.trim())
         }
         _uiState.update { it.copy(scriptInput = combined, isDictating = false) }
-        generateCuesFromScript()
+        syncScriptToVideoVoice()
     }
 
     fun setDictating(active: Boolean) {

@@ -333,4 +333,286 @@ class ProLabSuiteUnitTests {
         assertEquals("2026_report_final_001.pdf", previews[0].newName)
         assertEquals("2026_report_copy_002.pdf", previews[1].newName)
     }
+
+    // === Feature 2B: Gallery OCR OTP Extraction & Digest Report ===
+    @Test
+    fun galleryMemory_extractsOtpCodesAndBuildsOcrDigestReport() {
+        val text = """
+            Bank Security Alert
+            Your one-time verification code is 849201.
+            Do not share this OTP with anyone.
+            Promo code: SAVE-25NOW
+        """.trimIndent()
+
+        val (cols, entities) = GalleryOcrMemoryEngine.classifyAndExtract(text)
+        assertTrue(MemoryCollection.CODES_LINKS in cols)
+        assertTrue("Expected OTP 849201 in ${entities.codes}", entities.codes.contains("849201"))
+        assertTrue("Expected promo SAVE-25NOW in ${entities.codes}", entities.codes.contains("SAVE-25NOW"))
+
+        val mem = IndexedImageMemory(
+            uriString = "content://media/external/images/media/42",
+            displayName = "Screenshot_OTP.png",
+            folderName = "Screenshots",
+            sizeBytes = 64_000,
+            capturedAtMs = 1_700_000_000_000L,
+            extractedText = text,
+            collections = cols,
+            entities = entities,
+        )
+        val digest = GalleryOcrMemoryEngine.buildOcrDigestReport(listOf(mem))
+        assertTrue(digest.contains("Screenshot_OTP.png"))
+        assertTrue(digest.contains("849201"))
+        assertTrue(digest.contains("Screenshots"))
+    }
+
+    // === Feature 4B: Perceptual dHash Similar Photo Clustering & APK/Junk Detection ===
+    @Test
+    fun storageForensics_clustersSimilarPhotosByDHashAndDetectsApksAndJunk() {
+        val baseHash = 0x2AC5_3F0A_A3C9_6C35L
+        val nearHash1 = baseHash xor 0b11L // Hamming distance 2
+        val nearHash2 = baseHash xor 0b10100L // Hamming distance 2
+        val distantHash = baseHash.inv() // Hamming distance 64
+
+        val highRes = ScannedFileEntry(
+            name = "IMG_001_HDR.jpg",
+            pathOrUri = "content://media/1",
+            isSafUri = false,
+            isMediaStoreUri = true,
+            folderLabel = "DCIM/Camera",
+            sizeBytes = 4_200_000L,
+            lastModifiedMs = 1_700_000_000_000L,
+            category = StorageCategory.IMAGE,
+            widthPx = 4000,
+            heightPx = 3000,
+            dHash = baseHash,
+        )
+        val burstCopy = ScannedFileEntry(
+            name = "IMG_002_BURST.jpg",
+            pathOrUri = "content://media/2",
+            isSafUri = false,
+            isMediaStoreUri = true,
+            folderLabel = "DCIM/Camera",
+            sizeBytes = 2_800_000L,
+            lastModifiedMs = 1_700_000_001_000L,
+            category = StorageCategory.IMAGE,
+            widthPx = 2000,
+            heightPx = 1500,
+            dHash = nearHash1,
+        )
+        val editedCopy = ScannedFileEntry(
+            name = "IMG_003_WA.jpg",
+            pathOrUri = "content://media/3",
+            isSafUri = false,
+            isMediaStoreUri = true,
+            folderLabel = "WhatsApp Images",
+            sizeBytes = 600_000L,
+            lastModifiedMs = 1_700_000_002_000L,
+            category = StorageCategory.IMAGE,
+            widthPx = 1280,
+            heightPx = 960,
+            dHash = nearHash2,
+        )
+        val unrelated = ScannedFileEntry(
+            name = "IMG_OTHER.jpg",
+            pathOrUri = "content://media/4",
+            isSafUri = false,
+            isMediaStoreUri = true,
+            folderLabel = "DCIM/Camera",
+            sizeBytes = 3_000_000L,
+            lastModifiedMs = 1_700_000_003_000L,
+            category = StorageCategory.IMAGE,
+            widthPx = 4000,
+            heightPx = 3000,
+            dHash = distantHash,
+        )
+        val oldApk = ScannedFileEntry(
+            name = "old_installer_v1.apk",
+            pathOrUri = "/storage/emulated/0/Download/old_installer_v1.apk",
+            isSafUri = false,
+            folderLabel = "Download",
+            sizeBytes = 42_000_000L,
+            lastModifiedMs = 1_700_000_000_000L,
+            category = StorageCategory.APK,
+        )
+        val zeroByteTmp = ScannedFileEntry(
+            name = "partial.tmp",
+            pathOrUri = "/storage/emulated/0/Download/partial.tmp",
+            isSafUri = false,
+            folderLabel = "Download",
+            sizeBytes = 0L,
+            lastModifiedMs = 1_700_000_000_000L,
+            category = StorageCategory.OTHER,
+        )
+
+        val groups = StorageForensicsEngine.findSimilarPhotoGroups(
+            photoEntries = listOf(burstCopy, editedCopy, highRes, unrelated),
+            maxHammingDistance = 8,
+            dHashProvider = { it.dHash },
+        )
+        assertEquals(1, groups.size)
+        assertEquals(3, groups.first().files.size)
+        // Highest resolution photo must be kept first ("Keep Best")
+        assertEquals("IMG_001_HDR.jpg", groups.first().files.first().name)
+        assertEquals(2_800_000L + 600_000L, groups.first().reclaimableBytes)
+
+        val report = StorageForensicsEngine.buildReport(
+            volume = StorageVolumeStats(totalBytes = 100_000_000L, availableBytes = 40_000_000L, usedBytes = 60_000_000L),
+            entries = listOf(highRes, burstCopy, editedCopy, unrelated, oldApk, zeroByteTmp),
+            duplicates = emptyList(),
+            largeThresholdBytes = 10_000_000L,
+            unusedCutoffMs = 1_600_000_000_000L,
+            similarPhotoGroups = groups,
+        )
+        assertEquals(1, report.similarPhotoGroups.size)
+        assertEquals(2, report.apkAndJunkFiles.size)
+        assertTrue(report.apkAndJunkFiles.any { it.name == "old_installer_v1.apk" })
+        assertTrue(report.apkAndJunkFiles.any { it.name == "partial.tmp" })
+    }
+
+    // === Feature 8: Voice-Synced Captions (VAD + Acoustic Forced Aligner + Offset Nudge) ===
+    @Test
+    fun captionsVoiceSync_detectsSpeechBurstsSkipsSilenceAndShiftsAccurately() {
+        val sr = 16_000
+        // 5 seconds: 0-1s silence, 1-2.5s voiced tone (440 Hz), 2.5-3.5s silence, 3.5-4.8s voiced tone
+        val pcm = FloatArray(sr * 5) { i ->
+            val tSec = i.toDouble() / sr
+            val voiced = (tSec in 1.0..2.5) || (tSec in 3.5..4.8)
+            if (voiced) (0.45 * kotlin.math.sin(2.0 * Math.PI * 440.0 * tSec)).toFloat() else 0.0005f
+        }
+        val regions = com.example.core.captions.VideoSpeechSyncEngine.detectSpeechRegions(pcm, sr)
+        assertTrue("Expected at least 2 distinct speech bursts, got ${regions.size}", regions.size >= 2)
+        // First speech burst should start near 1000ms (skipping silent intro)
+        assertTrue("First speech region should skip silent intro (start=${regions.first().startMs})", regions.first().startMs >= 700L)
+
+        val cues = com.example.core.captions.VideoSpeechSyncEngine.alignScriptToSpeechRegions(
+            script = "Hello world welcome to Clipper synced video captions",
+            speechRegions = regions,
+            totalDurationMs = 5000L,
+            wordsPerCue = 4,
+        )
+        assertTrue(cues.size >= 2)
+        assertTrue("First caption should start when voice starts, not at 0ms", cues.first().startMs >= 700L)
+
+        val nudged = com.example.core.captions.VideoSpeechSyncEngine.shiftCues(cues, +150L)
+        assertEquals(cues.first().startMs + 150L, nudged.first().startMs)
+    }
+
+    // === Feature 9: BEN3 Temporal Video Background Remover ===
+    @Test
+    fun videoBgRemover_temporalAlphaSmoothsStaticPixelsAndPreventsMotionGhosting() {
+        val prevAlpha = byteArrayOf(200.toByte(), 200.toByte())
+        val currAlpha = byteArrayOf(100.toByte(), 100.toByte())
+        // Pixel 0 is static (luma unchanged = 120 -> 120); Pixel 1 moved rapidly (luma 20 -> 240)
+        val prevLuma = byteArrayOf(120.toByte(), 20.toByte())
+        val currLuma = byteArrayOf(120.toByte(), 240.toByte())
+
+        val blended = com.example.core.videobg.VideoBackgroundRemoverEngine.blendTemporalAlpha(
+            currentAlpha = currAlpha,
+            previousAlpha = prevAlpha,
+            currentLuma = currLuma,
+            previousLuma = prevLuma,
+            smoothingStrength = 0.6f,
+        )
+        val staticPx = blended[0].toInt() and 0xFF
+        val movingPx = blended[1].toInt() and 0xFF
+        // Static pixel strongly smoothed toward prevAlpha (200): 0.6*200 + 0.4*100 = 160
+        assertTrue("Static pixel should be temporally smoothed ($staticPx)", staticPx in 150..170)
+        // Fast-moving pixel should hug currentAlpha (100) to avoid ghosting
+        assertTrue("Moving pixel should avoid ghosting ($movingPx)", movingPx <= 112)
+
+        val cli = com.example.core.videobg.VideoBackgroundRemoverEngine.buildCliCommand("clip.mp4", transparentMov = true)
+        assertTrue(cli.contains("backgroundremover"))
+        val ben3Py = com.example.core.videobg.VideoBackgroundRemoverEngine.buildBen3PythonScript("clip.mp4")
+        assertTrue(ben3Py.contains("BEN"))
+    }
+
+    // === Feature 10: Demucs 4-Stem & DeepFilterNet Voice Denoiser ===
+    @Test
+    fun audioStemDenoise_separatesFourWavStemsAndReducesBackgroundNoise() {
+        val sr = 16_000
+        val n = sr * 2 // 2 seconds
+        val left = FloatArray(n)
+        val right = FloatArray(n)
+        val rng = java.util.Random(42L)
+        for (i in 0 until n) {
+            val t = i.toDouble() / sr
+            val bass = 0.35 * kotlin.math.sin(2.0 * Math.PI * 80.0 * t)
+            val vocal = 0.40 * kotlin.math.sin(2.0 * Math.PI * 520.0 * t)
+            val widePad = 0.20 * kotlin.math.sin(2.0 * Math.PI * 1400.0 * t)
+            left[i] = (bass + vocal + widePad).toFloat().coerceIn(-0.95f, 0.95f)
+            right[i] = (bass + vocal - widePad).toFloat().coerceIn(-0.95f, 0.95f)
+        }
+        val tmpDir = kotlin.io.path.createTempDirectory("demucs_test").toFile()
+        try {
+            val stems = com.example.core.audio.AudioStemDenoiseEngine.separateIntoFourStems(
+                audio = com.example.core.audio.DecodedStereoAudio(left, right, sr, 2000L),
+                outDir = tmpDir,
+            )
+            assertEquals(4, stems.size)
+            assertTrue(stems.all { it.wavFile.exists() && it.wavFile.length() > 44L })
+
+            // DeepFilterNet STFT denoiser: 1s stationary noise + 1s voice tone + noise
+            val noisyVoice = FloatArray(n) { i ->
+                val t = i.toDouble() / sr
+                val noise = (rng.nextGaussian() * 0.08).toFloat()
+                val voice = if (t >= 1.0) (0.55 * kotlin.math.sin(2.0 * Math.PI * 350.0 * t)).toFloat() else 0f
+                (voice + noise).coerceIn(-0.95f, 0.95f)
+            }
+            val cleanedFile = java.io.File(tmpDir, "cleaned.wav")
+            val denoiseRes = com.example.core.audio.AudioStemDenoiseEngine.denoiseVoicePcm(
+                mono = noisyVoice,
+                sampleRate = sr,
+                strength = 0.85f,
+                outFile = cleanedFile,
+            )
+            assertTrue(cleanedFile.exists() && cleanedFile.length() > 44L)
+            assertTrue("Expected positive dB noise reduction, got ${denoiseRes.noiseReductionDb}", denoiseRes.noiseReductionDb > 1.0f)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    // === Feature 11: JSON Lab Structural Tape Scanner Benchmark (pure Kotlin, JVM-safe) ===
+    @Test
+    fun jsonLab_structuralTapeBenchmarkCountsTokensDepthAndMinifies() {
+        val sample = """{ "name": "Clipper", "items": [ { "id": 1 }, { "id": 2 } ] }"""
+        val bench = com.example.core.jsonlab.JsonLabEngine.benchmarkFastParse(sample)
+        assertTrue(bench.structuralTokens > 10)
+        assertTrue(bench.maxDepth >= 3)
+        assertTrue(bench.minifiedSize < bench.byteSize)
+    }
+
+    // === Feature 12: Next-Gen Stealth Scraping (Scrapling + Camoufox + Crawlee) & Firecrawl ===
+    @Test
+    fun stealthScrapeAndFirecrawl_selfHealsDomGeneratesCamoufoxJsRotatesProxiesAndExtractsMarkdown() {
+        val v1Html = """<html><body><main><div class="box"><span class="price-old" data-unit="usd">$29.00 Pro Plan</span></div></main></body></html>"""
+        val v2Html = """<html><body><main><section class="v2-wrap"><span class="x99-renamed" data-unit="usd">$29.00 Pro Plan</span></section></main></body></html>"""
+
+        val fp = com.example.core.bypass.StealthScrapeEngines.captureElementFingerprint(v1Html, ".price-old")
+        assertNotNull(fp)
+        val healed = com.example.core.bypass.StealthScrapeEngines.findAdaptiveElement(v2Html, fp!!)
+        assertNotNull(healed)
+        assertFalse(healed!!.matchedDirectly)
+        assertTrue("Expected self-healed similarity >= 0.5, got ${healed.similarityScore}", healed.similarityScore >= 0.5f)
+        assertEquals("$29.00 Pro Plan", healed.extractedText)
+
+        val camouJs = com.example.core.bypass.StealthScrapeEngines.buildCamoufoxStealthJs()
+        assertTrue(camouJs.contains("webdriver") && camouJs.contains("WebGLRenderingContext"))
+
+        val proxies = com.example.core.bypass.StealthScrapeEngines.parseProxyRotatorList("10.0.0.1:8080\n10.0.0.2:8080")
+        assertEquals("10.0.0.1:8080", com.example.core.bypass.StealthScrapeEngines.selectProxyForIndex(proxies, 0))
+        assertEquals("10.0.0.2:8080", com.example.core.bypass.StealthScrapeEngines.selectProxyForIndex(proxies, 1))
+        assertEquals("10.0.0.1:8080", com.example.core.bypass.StealthScrapeEngines.selectProxyForIndex(proxies, 2))
+
+        val mdRes = com.example.core.workflow.TemporalFirecrawlEngine.htmlToMarkdown(
+            html = "<html><head><title>Clipper Docs</title></head><body><nav>Skip Nav</nav><main><h1>Welcome</h1><p>Open-source media studio.</p><a href=\"https://example.com/guide\">Guide</a></main></body></html>",
+            baseUrl = "https://example.com",
+        )
+        assertTrue(mdRes.markdown.contains("# Clipper Docs"))
+        assertTrue(mdRes.markdown.contains("Open-source media studio."))
+        assertFalse(mdRes.markdown.contains("Skip Nav"))
+        assertTrue(mdRes.links.contains("https://example.com/guide"))
+    }
 }
+
+

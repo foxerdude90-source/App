@@ -29,6 +29,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+import android.graphics.BitmapFactory
+import com.example.core.models.InstalledModelStatus
+import com.example.core.models.OpenSourceModelCategory
+import com.example.core.models.OpenSourceModelHub
+import com.example.core.upscale.NeuralPhotoUpscaleResult
+import com.example.core.upscale.RealEsrganOnnxEngine
+import java.io.FileOutputStream
+
 data class UpscaleUiState(
     val sourceVideo: ProbedMediaInfo? = null,
     val config: UpscaleConfig = UpscaleConfig(),
@@ -45,12 +53,23 @@ data class UpscaleUiState(
     val exportLabel: String = "",
     val errorMessage: String? = null,
     val savedResult: SavedMediaResult? = null,
+    // Real-ESRGAN / Upscayl Neural Super-Resolution
+    val neuralModels: List<InstalledModelStatus> = emptyList(),
+    val selectedNeuralModelId: String = OpenSourceModelHub.ID_REALESRGAN_ANIME_V3,
+    val photoUpscaleResult: NeuralPhotoUpscaleResult? = null,
+    val isUpscalingPhoto: Boolean = false,
+    val photoUpscaleProgress: Float = 0f,
+    val photoUpscaleLabel: String = "",
 )
 
 class UpscaleViewModel(application: Application) : AndroidViewModel(application) {
 
     private val fetcher = DirectMediaFetcher()
-    private val _uiState = MutableStateFlow(UpscaleUiState())
+    private val _uiState = MutableStateFlow(
+        UpscaleUiState(
+            neuralModels = OpenSourceModelHub.getStatuses(application, OpenSourceModelCategory.SUPER_RESOLUTION),
+        )
+    )
     val uiState: StateFlow<UpscaleUiState> = _uiState.asStateFlow()
 
     private var previewJob: Job? = null
@@ -272,6 +291,132 @@ class UpscaleViewModel(application: Application) : AndroidViewModel(application)
                     previewResult = result ?: it.previewResult,
                     isRefreshingPreview = false,
                 )
+            }
+        }
+    }
+
+    // === Real-ESRGAN / Upscayl Neural Models & 4K Photo Upscaler ===
+    fun selectNeuralModel(modelId: String) {
+        _uiState.update { it.copy(selectedNeuralModelId = modelId) }
+    }
+
+    fun downloadNeuralModel(modelId: String) {
+        val spec = OpenSourceModelHub.getSpec(modelId) ?: return
+        viewModelScope.launch {
+            _uiState.update { s ->
+                s.copy(
+                    errorMessage = null,
+                    neuralModels = s.neuralModels.map {
+                        if (it.spec.id == modelId) it.copy(isDownloading = true, downloadProgress = 0.02f, statusNote = "Connecting...") else it
+                    },
+                )
+            }
+            try {
+                OpenSourceModelHub.downloadModel(getApplication(), spec) { frac, msg ->
+                    _uiState.update { s ->
+                        s.copy(
+                            neuralModels = s.neuralModels.map {
+                                if (it.spec.id == modelId) it.copy(isDownloading = true, downloadProgress = frac, statusNote = msg) else it
+                            },
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        selectedNeuralModelId = modelId,
+                        neuralModels = OpenSourceModelHub.getStatuses(getApplication(), OpenSourceModelCategory.SUPER_RESOLUTION),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        errorMessage = e.message ?: "Real-ESRGAN model download failed.",
+                        neuralModels = OpenSourceModelHub.getStatuses(getApplication(), OpenSourceModelCategory.SUPER_RESOLUTION),
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteNeuralModel(modelId: String) {
+        OpenSourceModelHub.deleteModel(getApplication(), modelId)
+        _uiState.update {
+            it.copy(neuralModels = OpenSourceModelHub.getStatuses(getApplication(), OpenSourceModelCategory.SUPER_RESOLUTION))
+        }
+    }
+
+    fun upscalePhotoWithRealEsrgan(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isUpscalingPhoto = true,
+                    photoUpscaleProgress = 0.05f,
+                    photoUpscaleLabel = "Decoding image for Real-ESRGAN / Upscayl...",
+                    errorMessage = null,
+                )
+            }
+            try {
+                val src = withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+                } ?: error("Could not decode selected photo.")
+                val res = RealEsrganOnnxEngine.upscalePhoto(
+                    context = ctx,
+                    source = src,
+                    preferredModelId = _uiState.value.selectedNeuralModelId,
+                    targetScale = 2,
+                    onProgress = { p, msg ->
+                        _uiState.update { it.copy(photoUpscaleProgress = p, photoUpscaleLabel = msg) }
+                    },
+                )
+                _uiState.update {
+                    it.copy(
+                        photoUpscaleResult = res,
+                        isUpscalingPhoto = false,
+                        photoUpscaleProgress = 1f,
+                        photoUpscaleLabel = "",
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isUpscalingPhoto = false,
+                        photoUpscaleProgress = 0f,
+                        errorMessage = e.message ?: "Real-ESRGAN photo upscale failed.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun exportUpscaledPhoto() {
+        val res = _uiState.value.photoUpscaleResult ?: return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val tmp = File(ctx.cacheDir, "realesrgan_4k_${System.currentTimeMillis()}.png")
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    FileOutputStream(tmp).use { out ->
+                        res.upscaledBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        out.flush()
+                    }
+                    MediaStoreSaver.saveFileToGallery(
+                        context = ctx,
+                        sourceFile = tmp,
+                        displayName = "clipper_realesrgan_${res.upscaledBitmap.width}x${res.upscaledBitmap.height}.png",
+                        mimeType = "image/png",
+                        category = SaveCategory.IMAGE,
+                    )
+                }
+                _uiState.update { it.copy(savedResult = saved, errorMessage = null) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(errorMessage = e.message ?: "Could not save upscaled photo.") }
+            } finally {
+                tmp.delete()
             }
         }
     }

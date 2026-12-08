@@ -64,6 +64,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.assistant.ActionApprovalStatus
@@ -73,6 +74,7 @@ import com.example.core.assistant.DeviceFolderEntry
 import com.example.core.assistant.IndexedLocalDocument
 import com.example.core.assistant.LocalLlmBackend
 import com.example.core.llm.OllamaServerStatus
+import com.example.core.storage.DevicePermissionsHelper
 import com.example.ui.components.LocalOllamaManagerCard
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
@@ -94,6 +96,17 @@ fun LocalAssistantScreen(
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.refreshDeviceFileAccess()
+    }
+    val allFilesSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.refreshDeviceFileAccess()
+    }
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -203,7 +216,6 @@ fun LocalAssistantScreen(
                 state = state,
                 onPromptChange = viewModel::updatePrompt,
                 onSend = { viewModel.sendPrompt() },
-                onQuickCommand = { viewModel.sendPrompt(it) },
                 onApprove = viewModel::approveAction,
                 onReject = viewModel::rejectAction,
                 modifier = Modifier.weight(1f),
@@ -211,6 +223,15 @@ fun LocalAssistantScreen(
 
             AssistantTab.FILES -> AssistantFilesPane(
                 state = state,
+                onRequestStoragePermission = {
+                    if (DevicePermissionsHelper.supportsAllFilesAccessSettings() && !state.hasAllFilesAccess) {
+                        allFilesSettingsLauncher.launch(DevicePermissionsHelper.createAllFilesAccessIntent(context))
+                    } else {
+                        mediaPermissionLauncher.launch(DevicePermissionsHelper.requiredAllMediaPermissions())
+                    }
+                },
+                onAutoRefreshFiles = viewModel::refreshDeviceFileAccess,
+                onIndexAllDiscovered = viewModel::indexAllDiscoveredDeviceFiles,
                 onConnectFolder = { folderPicker.launch(null) },
                 onPickFiles = {
                     filePicker.launch(arrayOf("text/*", "application/json", "application/xml", "*/*"))
@@ -241,6 +262,9 @@ fun LocalAssistantScreen(
                 onSelectModel = viewModel::selectLlmModel,
                 onProbe = viewModel::probeLocalServer,
                 onOllamaStatusChanged = viewModel::applyOllamaServerStatus,
+                onDownloadGguf = viewModel::downloadLlamaCppGgufModel,
+                onOpenClawGoalChange = viewModel::updateOpenClawGoal,
+                onRunOpenClaw = viewModel::runOpenClawAutonomousTask,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -252,42 +276,16 @@ private fun AssistantChatPane(
     state: LocalAssistantUiState,
     onPromptChange: (String) -> Unit,
     onSend: () -> Unit,
-    onQuickCommand: (String) -> Unit,
     onApprove: (String) -> Unit,
     onReject: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        // Quick deterministic command pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            listOf(
-                "15% of 2480" to Icons.Filled.Calculate,
-                "42 km to mi" to Icons.Filled.Calculate,
-                "Summarize" to Icons.Filled.Summarize,
-                "Organize notes" to Icons.Filled.NoteAlt,
-            ).forEach { (cmd, icon) ->
-                OutlinedButton(
-                    onClick = { onQuickCommand(cmd) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(cmd, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("assistant_chat_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -462,6 +460,9 @@ private fun AssistantMessageCard(
 @Composable
 private fun AssistantFilesPane(
     state: LocalAssistantUiState,
+    onRequestStoragePermission: () -> Unit,
+    onAutoRefreshFiles: () -> Unit,
+    onIndexAllDiscovered: () -> Unit,
     onConnectFolder: () -> Unit,
     onPickFiles: () -> Unit,
     onOpenConnectedFolder: (String, String) -> Unit,
@@ -480,11 +481,11 @@ private fun AssistantFilesPane(
     ) {
         // Device File Manager Access & Verification Card
         item {
-            val hasFolders = state.connectedFolders.isNotEmpty()
+            val hasAccess = state.hasAllFilesAccess || state.hasMediaPermission || state.connectedFolders.isNotEmpty()
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = StudioWhite,
-                border = BorderStroke(1.dp, if (hasFolders) ClipperEmerald.copy(alpha = 0.45f) else StudioBorder),
+                border = BorderStroke(1.dp, if (hasAccess) ClipperEmerald.copy(alpha = 0.45f) else StudioBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("assistant_file_manager_card"),
@@ -503,7 +504,7 @@ private fun AssistantFilesPane(
                             Icon(
                                 imageVector = Icons.Filled.VerifiedUser,
                                 contentDescription = null,
-                                tint = if (hasFolders) ClipperEmerald else ClipperAmber,
+                                tint = if (hasAccess) ClipperEmerald else ClipperAmber,
                             )
                             Column {
                                 Text(
@@ -512,10 +513,12 @@ private fun AssistantFilesPane(
                                     color = InkObsidian,
                                 )
                                 Text(
-                                    text = if (hasFolders) {
-                                        "Verified • ${state.connectedFolders.size} device folder(s) ready to browse & fetch"
+                                    text = if (state.hasAllFilesAccess) {
+                                        "All Files Access active • ${state.discoveredDeviceFiles.size} device file(s) auto-detected"
+                                    } else if (hasAccess) {
+                                        "Active • ${state.discoveredDeviceFiles.size} auto-detected · ${state.connectedFolders.size} custom folder(s)"
                                     } else {
-                                        "Grant folder access (Downloads, Documents, etc.) to browse and fetch device files"
+                                        "Allow storage permission to automatically fetch Downloads & Documents without manual picking"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = InkSlate,
@@ -523,26 +526,43 @@ private fun AssistantFilesPane(
                             }
                         }
                         Surface(
-                            color = if (hasFolders) ClipperEmeraldSoft else ClipperAmberSoft,
+                            color = if (hasAccess) ClipperEmeraldSoft else ClipperAmberSoft,
                             shape = RoundedCornerShape(999.dp),
                         ) {
                             Text(
-                                text = if (hasFolders) "VERIFIED" else "GRANT",
+                                text = if (hasAccess) "ACTIVE" else "ALLOW",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (hasFolders) ClipperEmerald else ClipperAmber,
+                                color = if (hasAccess) ClipperEmerald else ClipperAmber,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
+                    }
+
+                    Button(
+                        onClick = if (state.hasAllFilesAccess) onAutoRefreshFiles else onRequestStoragePermission,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.hasAllFilesAccess) ClipperEmerald else ClipperIndigo,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("assistant_allow_storage_button"),
+                    ) {
+                        Icon(Icons.Filled.VerifiedUser, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (state.hasAllFilesAccess) "Refresh Auto-Fetched Device Files" else "Allow Storage & Auto-Fetch Files",
+                            maxLines = 1,
+                        )
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
+                        OutlinedButton(
                             onClick = onConnectFolder,
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("assistant_connect_folder_button"),
@@ -590,6 +610,84 @@ private fun AssistantFilesPane(
                                         )
                                     },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Discovered Device Files (Downloads / Documents)
+        if (state.discoveredDeviceFiles.isNotEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = StudioWhite,
+                    border = BorderStroke(1.dp, ClipperEmerald.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-Fetched Device Files (${state.discoveredDeviceFiles.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkObsidian,
+                                )
+                                Text(
+                                    text = "Downloads & Documents ready for offline search & summary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = InkSlate,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onIndexAllDiscovered,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Text("Index All", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        state.discoveredDeviceFiles.take(12).forEach { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = StudioSnow,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onFetchBrowserEntry(entry) },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Filled.Description, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = InkObsidian,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${(entry.sizeBytes / 1024L).coerceAtLeast(1)} KB • ${entry.mimeType}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = InkMuted,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onFetchBrowserEntry(entry) },
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("Fetch", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
                             }
                         }
                     }
@@ -935,6 +1033,9 @@ private fun AssistantLocalModelPane(
     onSelectModel: (String) -> Unit,
     onProbe: () -> Unit,
     onOllamaStatusChanged: (OllamaServerStatus) -> Unit,
+    onDownloadGguf: () -> Unit,
+    onOpenClawGoalChange: (String) -> Unit,
+    onRunOpenClaw: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val cfg = state.llmConfig
@@ -956,12 +1057,12 @@ private fun AssistantLocalModelPane(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Memory, contentDescription = null, tint = ClipperIndigo)
                         Text(
-                            "Offline Engine & Optional Local LLM",
+                            "Local AI Engines (llama.cpp • vLLM • Ollama)",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         )
                     }
                     Text(
-                        "Deterministic offline tools handle search, math, summarization, and note organization with zero hallucinations. Start and manage your local Ollama server below to download and run lightweight local models.",
+                        "Deterministic offline tools handle search, math, summarization, and note organization with zero hallucinations. Connect local Ollama, llama.cpp (GGUF), or vLLM serving endpoints below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = InkSlate,
                     )
@@ -971,11 +1072,13 @@ private fun AssistantLocalModelPane(
                             selected = cfg.backend == backend,
                             onClick = { onSelectBackend(backend) },
                             label = { Text(backend.label) },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("assistant_backend_${backend.name.lowercase()}"),
                         )
                     }
 
-                    if (cfg.backend == LocalLlmBackend.LLAMA_CPP_LOCAL) {
+                    if (cfg.backend == LocalLlmBackend.LLAMA_CPP_LOCAL || cfg.backend == LocalLlmBackend.VLLM_LOCAL) {
                         OutlinedTextField(
                             value = cfg.endpointUrl,
                             onValueChange = onEndpointChange,
@@ -1004,7 +1107,48 @@ private fun AssistantLocalModelPane(
                         ) {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Test Local Model Connection")
+                            Text("Test ${cfg.backend.label.substringBefore(' ')} Connection")
+                        }
+                    }
+
+                    // llama.cpp Quantized GGUF Weight Pack Downloader
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = StudioSnow,
+                        border = BorderStroke(1.dp, StudioBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "llama.cpp Quantized GGUF Pack (Qwen2.5-0.5B Q4_K_M)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = InkObsidian,
+                            )
+                            Text(
+                                text = if (state.ggufInstalled) {
+                                    "Installed locally on-device (~397 MB GGUF ready for llama.cpp serving)."
+                                } else {
+                                    "Download official open-source Qwen2.5-0.5B-Instruct Q4_K_M GGUF weights locally."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSlate,
+                            )
+                            if (state.ggufDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { state.ggufDownloadProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = ClipperIndigo,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onDownloadGguf,
+                                enabled = !state.ggufDownloading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("assistant_download_gguf_button"),
+                            ) {
+                                Text(if (state.ggufInstalled) "Re-Download GGUF Weights" else "Download Qwen2.5 GGUF (llama.cpp)")
+                            }
                         }
                     }
 
@@ -1024,6 +1168,76 @@ private fun AssistantLocalModelPane(
             }
         }
 
+        // OpenClaw Autonomous Multi-Step Local Task Agent Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = StudioWhite,
+                border = BorderStroke(1.dp, StudioBorder),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, tint = ClipperIndigo)
+                        Text(
+                            text = "OpenClaw Autonomous Local Agent",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = InkObsidian,
+                        )
+                    }
+                    Text(
+                        text = "Plans and runs multi-step cross-tool tasks (local file search -> TF-IDF synthesis -> organized note commit) 100% offline.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSlate,
+                    )
+                    OutlinedTextField(
+                        value = state.openClawGoalInput,
+                        onValueChange = onOpenClawGoalChange,
+                        label = { Text("Autonomous goal (e.g. Audit project invoices & save brief)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("assistant_openclaw_goal_input"),
+                    )
+                    Button(
+                        onClick = onRunOpenClaw,
+                        enabled = !state.isBusy && state.openClawGoalInput.isNotBlank(),
+                        colors = ButtonDefaults.buttonColors(containerColor = ClipperIndigo),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("assistant_openclaw_run_button"),
+                    ) {
+                        Text("Run OpenClaw Multi-Step Task")
+                    }
+                    if (state.openClawSteps.isNotEmpty()) {
+                        state.openClawSteps.forEach { step ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (step.completed) Color(0xFFECFDF5) else StudioSnow,
+                                border = BorderStroke(0.75.dp, StudioBorder),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "${if (step.completed) "✓" else "…"} Step ${step.index} [${step.toolName}]: ${step.title}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = InkObsidian,
+                                    )
+                                    if (step.output.isNotBlank()) {
+                                        Text(
+                                            text = step.output,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = InkSlate,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Full Local Ollama Server Control & Model Downloader Card
         item {
             LocalOllamaManagerCard(
@@ -1037,3 +1251,4 @@ private fun AssistantLocalModelPane(
         }
     }
 }
+

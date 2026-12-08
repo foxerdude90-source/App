@@ -509,6 +509,8 @@ fun VelocityScreen(
                         onMoveKeyframe = viewModel::moveKeyframe,
                         onAddKeyframe = viewModel::addKeyframeAt,
                         onToggleManualBeat = viewModel::toggleManualBeatAt,
+                        totalDurationMs = state.trimmedVideoDurationMs,
+                        snapToBeats = state.snapToBeats,
                     )
 
                     // Real-time Telemetry Summary
@@ -834,15 +836,50 @@ private fun CustomCurveControlsCard(
             }
         }
 
-        // Precision Speed Slider for the currently selected node
+        // Precision Speed Slider + Quick 1.0× Reset for the currently selected node
         selectedKf?.let { kf ->
-            VelocitySliderRow(
-                label = "Selected Point #${selectedIdx + 1} Speed",
-                valueLabel = String.format(Locale.US, "%.2f×", kf.speed),
-                value = VelocityCurveMath.speedToNormalizedY(kf.speed),
-                range = 0f..1f,
+            val pointTimeMs = (kf.t * state.trimmedVideoDurationMs).roundToLong()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Point #${selectedIdx + 1} @ ${MediaStoreSaver.formatDurationMs(pointTimeMs)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = InkSlate,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = String.format(Locale.US, "%.2f×", kf.speed),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMono),
+                        color = if (kf.speed >= 1.0f) ClipperIndigo else ClipperCyan,
+                    )
+                    Surface(
+                        onClick = { onSelectedSpeedChange(1.0f) },
+                        enabled = kotlin.math.abs(kf.speed - 1.0f) > 0.015f,
+                        color = if (kotlin.math.abs(kf.speed - 1.0f) > 0.015f) ClipperIndigoSoft else StudioSnow,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(0.75.dp, StudioBorder),
+                        modifier = Modifier.testTag("velocity_reset_point_unity_button"),
+                    ) {
+                        Text(
+                            text = "1.0×",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
+                            color = if (kotlin.math.abs(kf.speed - 1.0f) > 0.015f) ClipperIndigo else InkMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+            }
+            Slider(
+                value = VelocityCurveMath.speedToNormalizedY(kf.speed).coerceIn(0f, 1f),
                 onValueChange = { norm -> onSelectedSpeedChange(VelocityCurveMath.normalizedYToSpeed(norm)) },
-                accentColor = ClipperIndigo,
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(thumbColor = ClipperIndigo, activeTrackColor = ClipperIndigo),
             )
         }
 

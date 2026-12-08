@@ -54,6 +54,7 @@ jsoup = "1.18.3"
 startappSdk = "5.0.2"
 mlkitTextRecognition = "16.0.1"
 documentfile = "1.0.1"
+onnxruntimeAndroid = "1.20.0"
 
 
 [libraries]
@@ -127,6 +128,7 @@ jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 startapp-sdk = { group = "com.startapp", name = "inapp-sdk", version.ref = "startappSdk" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
 androidx-documentfile = { group = "androidx.documentfile", name = "documentfile", version.ref = "documentfile" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntimeAndroid" }
 
 
 [plugins]

@@ -46,13 +46,23 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PersonSearch
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.BlurOn
+import androidx.compose.material.icons.outlined.ColorLens
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -61,6 +71,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,7 +95,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.i18n.tr
+import com.example.core.cutout.CutoutAspectRatio
+import com.example.core.cutout.CutoutBackdropCategory
 import com.example.core.cutout.CutoutBackgroundStyle
+import com.example.core.cutout.CutoutExportFormat
+import com.example.core.cutout.CutoutFitMode
+import com.example.core.cutout.CutoutResolutionPreset
 import com.example.core.cutout.LassoMode
 import com.example.core.cutout.NormalizedPoint
 import com.example.core.media.MediaStoreSaver
@@ -126,6 +143,12 @@ fun CutoutScreen(
         if (uri != null) viewModel.loadImage(uri)
     }
 
+    val backdropPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) viewModel.loadCustomBackdropPhoto(uri)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -135,7 +158,8 @@ fun CutoutScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 720.dp)
+                .testTag("cutout_lazy_column"),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -703,23 +727,68 @@ fun CutoutScreen(
                 }
             }
 
-            // Backdrop & Export Card
+            // Expanded Backdrops Card (26+ Solids, Gradients, Blur BG, Custom Hex, Photo BG)
             item {
+                val filteredBackdrops = remember(state.backdropCategory) {
+                    if (state.backdropCategory == CutoutBackdropCategory.ALL) {
+                        CutoutBackgroundStyle.entries
+                    } else {
+                        CutoutBackgroundStyle.entries.filter { it.category == state.backdropCategory }
+                    }
+                }
                 StudioCard {
-                    Text("Backdrop & Export", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Backdrop Studio", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = state.backgroundStyle.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = ClipperIndigo,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CutoutBackdropCategory.entries.forEach { cat ->
+                            FilterChip(
+                                selected = state.backdropCategory == cat,
+                                onClick = { viewModel.selectBackdropCategory(cat) },
+                                label = { Text(cat.label) },
+                                modifier = Modifier.testTag("cutout_bg_cat_${cat.name.lowercase()}"),
+                            )
+                        }
+                    }
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        CutoutBackgroundStyle.entries.forEach { bg ->
+                        filteredBackdrops.forEach { bg ->
                             val selected = state.backgroundStyle == bg
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
+                                    .width(64.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { viewModel.selectBackground(bg) }
-                                    .padding(4.dp),
+                                    .clickable {
+                                        if (bg == CutoutBackgroundStyle.CUSTOM_PHOTO && !state.hasCustomBackdropPhoto) {
+                                            backdropPhotoPicker.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        } else {
+                                            viewModel.selectBackground(bg)
+                                        }
+                                    }
+                                    .padding(4.dp)
+                                    .testTag("cutout_bg_${bg.id}"),
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -730,38 +799,382 @@ fun CutoutScreen(
                                             color = if (selected) ClipperIndigo else StudioBorder,
                                             shape = CircleShape,
                                         ),
+                                    contentAlignment = Alignment.Center,
                                 ) {
-                                    if (bg == CutoutBackgroundStyle.TRANSPARENT) {
-                                        CheckerboardBackground()
-                                    } else if (bg.secondaryColor != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        listOf(Color(bg.primaryColor), Color(bg.secondaryColor))
-                                                    )
-                                                ),
-                                        )
-                                    } else {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(Color(bg.primaryColor)),
-                                        )
+                                    when {
+                                        bg == CutoutBackgroundStyle.TRANSPARENT -> {
+                                            CheckerboardBackground()
+                                        }
+                                        bg == CutoutBackgroundStyle.BLURRED_ORIGINAL -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(Color(0xFF475569), Color(0xFF94A3B8))
+                                                        )
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.BlurOn,
+                                                    contentDescription = "Blurred backdrop",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp),
+                                                )
+                                            }
+                                        }
+                                        bg == CutoutBackgroundStyle.CUSTOM_PHOTO -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(Color(0xFF0EA5E9), Color(0xFF6366F1))
+                                                        )
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.PhotoLibrary,
+                                                    contentDescription = "Custom photo backdrop",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
+                                        bg == CutoutBackgroundStyle.CUSTOM_COLOR -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color(state.exportConfig.customColorArgb)),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ColorLens,
+                                                    contentDescription = "Custom hex color",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
+                                        bg.secondaryColor != null -> {
+                                            val stops = buildList {
+                                                add(Color(bg.primaryColor))
+                                                add(Color(bg.secondaryColor))
+                                                bg.tertiaryColor?.let { add(Color(it)) }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Brush.linearGradient(stops)),
+                                            )
+                                        }
+                                        else -> {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(Color(bg.primaryColor)),
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
                                     text = bg.label,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) ClipperIndigo else InkSlate,
+                                    maxLines = 1,
                                 )
                             }
                         }
                     }
 
+                    // Contextual Backdrop Fine-Tuning
+                    if (state.backgroundStyle == CutoutBackgroundStyle.CUSTOM_PHOTO) {
+                        OutlinedButton(
+                            onClick = {
+                                backdropPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cutout_pick_backdrop_photo_button"),
+                        ) {
+                            Icon(Icons.Outlined.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (state.hasCustomBackdropPhoto) "Change Background Photo" else "Pick Background Photo from Gallery")
+                        }
+                    }
+
+                    if (state.backgroundStyle == CutoutBackgroundStyle.BLURRED_ORIGINAL) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("Background Blur Strength", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "${state.exportConfig.blurRadius} px",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
+                                color = ClipperIndigo,
+                            )
+                        }
+                        Slider(
+                            value = state.exportConfig.blurRadius.toFloat(),
+                            onValueChange = { viewModel.setBlurRadius(it.toInt()) },
+                            valueRange = 4f..30f,
+                        )
+                    }
+
+                    if (state.backgroundStyle == CutoutBackgroundStyle.CUSTOM_COLOR) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = state.customHexInput,
+                                onValueChange = viewModel::updateCustomHexColor,
+                                label = { Text("Hex Color (#RRGGBB)") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cutout_custom_hex_input"),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(state.exportConfig.customColorArgb))
+                                    .border(1.dp, StudioBorder, RoundedCornerShape(12.dp)),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                0xFFEF4444.toInt(),
+                                0xFFF97316.toInt(),
+                                0xFFEAB308.toInt(),
+                                0xFF22C55E.toInt(),
+                                0xFF14B8A6.toInt(),
+                                0xFF3B82F6.toInt(),
+                                0xFF6366F1.toInt(),
+                                0xFFA855F7.toInt(),
+                                0xFFEC4899.toInt(),
+                                0xFF111827.toInt(),
+                            ).forEach { swatch ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(swatch))
+                                        .border(1.dp, StudioBorder, CircleShape)
+                                        .clickable { viewModel.setCustomColorSwatch(swatch) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Image Ratio, Custom Width x Height & Resolution Settings Card
+            item {
+                val (outW, outH) = state.predictedOutputDimensions
+                val cfg = state.exportConfig
+                StudioCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Icons.Outlined.AspectRatio, contentDescription = null, tint = ClipperIndigo, modifier = Modifier.size(20.dp))
+                            Text("Ratio, Size & Resolution", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Surface(
+                            color = ClipperIndigoSoft,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(
+                                text = "${outW}×${outH} px",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMono,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = ClipperIndigo,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    Text("Aspect Ratio", style = MaterialTheme.typography.labelLarge, color = InkObsidian)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CutoutAspectRatio.entries.forEach { ratio ->
+                            ChoicePill(
+                                text = ratio.label,
+                                selected = cfg.aspectRatio == ratio,
+                                onClick = { viewModel.selectAspectRatio(ratio) },
+                                accentColor = ClipperIndigo,
+                                accentSoft = ClipperIndigoSoft,
+                                tag = "cutout_ratio_${ratio.id}",
+                            )
+                        }
+                    }
+
+                    Text("Resolution Preset", style = MaterialTheme.typography.labelLarge, color = InkObsidian)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CutoutResolutionPreset.entries.forEach { preset ->
+                            ChoicePill(
+                                text = preset.label,
+                                selected = cfg.resolutionPreset == preset,
+                                onClick = { viewModel.selectResolutionPreset(preset) },
+                                accentColor = ClipperMagenta,
+                                accentSoft = ClipperMagentaSoft,
+                                tag = "cutout_res_${preset.id}",
+                            )
+                        }
+                    }
+
+                    // Custom Width & Height Inputs (always accessible for precision control)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = state.customWidthInput,
+                            onValueChange = viewModel::updateCustomWidth,
+                            label = { Text("Width (px)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cutout_custom_w_input"),
+                        )
+                        IconButton(
+                            onClick = viewModel::swapCustomDimensions,
+                            modifier = Modifier.testTag("cutout_swap_wh_button"),
+                        ) {
+                            Icon(Icons.Outlined.SwapHoriz, contentDescription = "Swap width and height", tint = ClipperIndigo)
+                        }
+                        OutlinedTextField(
+                            value = state.customHeightInput,
+                            onValueChange = viewModel::updateCustomHeight,
+                            label = { Text("Height (px)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cutout_custom_h_input"),
+                        )
+                    }
+
+                    // Subject Framing & Margin
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CutoutFitMode.entries.forEach { mode ->
+                            ChoicePill(
+                                text = mode.label,
+                                selected = cfg.fitMode == mode,
+                                onClick = { viewModel.selectFitMode(mode) },
+                                modifier = Modifier.weight(1f),
+                                accentColor = ClipperCyan,
+                                accentSoft = ClipperCyanSoft,
+                                tag = "cutout_fit_${mode.id}",
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Subject Padding", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "${(cfg.paddingFraction * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
+                        )
+                    }
+                    Slider(
+                        value = cfg.paddingFraction,
+                        onValueChange = viewModel::setPaddingFraction,
+                        valueRange = 0f..0.25f,
+                    )
+                }
+            }
+
+            // Export Format & Quality Card (PNG, JPG, WEBP, WEBP HD, PDF)
+            item {
+                val cfg = state.exportConfig
+                val fmt = cfg.exportFormat
+                val (outW, outH) = state.predictedOutputDimensions
+                StudioCard {
+                    Text("Export Format", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CutoutExportFormat.entries.forEach { format ->
+                            ChoicePill(
+                                text = format.label,
+                                selected = fmt == format,
+                                onClick = { viewModel.selectExportFormat(format) },
+                                accentColor = ClipperIndigo,
+                                accentSoft = ClipperIndigoSoft,
+                                tag = "cutout_format_${format.id}",
+                            )
+                        }
+                    }
+
+                    if (!fmt.supportsAlpha && state.backgroundStyle == CutoutBackgroundStyle.TRANSPARENT) {
+                        Text(
+                            text = "${fmt.label} does not support transparency — transparent areas will flatten onto pure white automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkSlate,
+                        )
+                    }
+
+                    if (fmt.supportsQuality) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("${fmt.label} Compression Quality", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "${cfg.quality}%",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
+                                color = ClipperIndigo,
+                            )
+                        }
+                        Slider(
+                            value = cfg.quality.toFloat(),
+                            onValueChange = { viewModel.setExportQuality(it.toInt()) },
+                            valueRange = 50f..100f,
+                        )
+                    }
+
                     Button(
-                        onClick = viewModel::exportPng,
+                        onClick = viewModel::exportCutout,
                         enabled = state.previewBitmap != null && !state.isProcessing,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -772,7 +1185,9 @@ fun CutoutScreen(
                     ) {
                         Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.cutout_export_png))
+                        Text(
+                            text = "Export ${fmt.label} (${outW}×${outH})",
+                        )
                     }
                 }
             }

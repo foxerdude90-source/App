@@ -713,6 +713,123 @@ object LocalAssistantEngine {
     }
 
     /**
+     * Automatically discovers readable documents/text/code/PDF files from device Downloads & Documents
+     * via MediaStore and direct external storage (when All Files Access is granted), without forcing
+     * manual SAF folder picking.
+     */
+    suspend fun discoverDeviceDocuments(
+        context: Context,
+        maxFiles: Int = 40,
+    ): List<DeviceFolderEntry> = withContext(Dispatchers.IO) {
+        val allowedExts = setOf(
+            "txt", "md", "markdown", "csv", "tsv", "json", "xml", "html", "htm", "log",
+            "pdf", "kt", "java", "py", "js", "ts", "yaml", "yml", "ini", "sql", "sh",
+        )
+        val results = mutableListOf<DeviceFolderEntry>()
+        val seenKeys = hashSetOf<String>()
+
+        // 1. Direct scan of public Downloads & Documents when All Files Access (or legacy read) allows it
+        val publicDirs = listOfNotNull(
+            runCatching { android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS) }.getOrNull(),
+            runCatching { android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS) }.getOrNull(),
+            context.getExternalFilesDir(null),
+        )
+        for (root in publicDirs) {
+            if (!root.exists() || !root.canRead()) continue
+            val stack = ArrayDeque<File>()
+            stack.add(root)
+            var depthChecked = 0
+            while (stack.isNotEmpty() && results.size < maxFiles && depthChecked < 500) {
+                val cur = stack.removeLast()
+                depthChecked++
+                val children = cur.listFiles() ?: continue
+                for (child in children) {
+                    if (results.size >= maxFiles) break
+                    if (child.isDirectory) {
+                        if (!child.name.startsWith(".")) stack.add(child)
+                    } else if (child.isFile && child.length() in 1L..(15L * 1024L * 1024L)) {
+                        val ext = child.name.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext in allowedExts) {
+                            val key = "${child.name.lowercase(Locale.US)}:${child.length()}"
+                            if (seenKeys.add(key)) {
+                                results += DeviceFolderEntry(
+                                    uriString = Uri.fromFile(child).toString(),
+                                    name = child.name,
+                                    isDirectory = false,
+                                    sizeBytes = child.length(),
+                                    mimeType = guessMimeForExtension(ext),
+                                    lastModifiedMs = child.lastModified(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. MediaStore.Files query for shared readable files on API 29+
+        if (results.size < maxFiles) {
+            runCatching {
+                val uri = android.provider.MediaStore.Files.getContentUri("external")
+                val projection = arrayOf(
+                    android.provider.MediaStore.Files.FileColumns._ID,
+                    android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME,
+                    android.provider.MediaStore.Files.FileColumns.SIZE,
+                    android.provider.MediaStore.Files.FileColumns.MIME_TYPE,
+                    android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED,
+                )
+                context.contentResolver.query(
+                    uri,
+                    projection,
+                    null,
+                    null,
+                    "${android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED} DESC",
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns._ID)
+                    val nameIdx = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.SIZE)
+                    val mimeIdx = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.MIME_TYPE)
+                    val modIdx = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED)
+                    while (cursor.moveToNext() && results.size < maxFiles) {
+                        if (idIdx < 0 || nameIdx < 0) break
+                        val name = cursor.getString(nameIdx) ?: continue
+                        val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
+                        if (ext !in allowedExts) continue
+                        val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                        if (size <= 0L || size > 15L * 1024L * 1024L) continue
+                        val key = "${name.lowercase(Locale.US)}:$size"
+                        if (!seenKeys.add(key)) continue
+                        val rowId = cursor.getLong(idIdx)
+                        val contentUri = android.content.ContentUris.withAppendedId(uri, rowId)
+                        val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                        val modMs = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) * 1000L else 0L
+                        results += DeviceFolderEntry(
+                            uriString = contentUri.toString(),
+                            name = name,
+                            isDirectory = false,
+                            sizeBytes = size,
+                            mimeType = mime ?: guessMimeForExtension(ext),
+                            lastModifiedMs = modMs,
+                        )
+                    }
+                }
+            }
+        }
+
+        results.sortedByDescending { it.lastModifiedMs }
+    }
+
+    private fun guessMimeForExtension(ext: String): String = when (ext) {
+        "txt", "log", "md", "markdown" -> "text/plain"
+        "csv", "tsv" -> "text/csv"
+        "json" -> "application/json"
+        "xml" -> "application/xml"
+        "html", "htm" -> "text/html"
+        "pdf" -> "application/pdf"
+        else -> "text/plain"
+    }
+
+    /**
      * Strict loopback/LAN validation for optional local open-source LLM servers (Ollama / llama.cpp).
      * Never sends user data to external cloud domains.
      */
@@ -738,7 +855,8 @@ object LocalAssistantEngine {
         }
         val url = when (config.backend) {
             LocalLlmBackend.OLLAMA_LOCAL -> "$base/api/tags"
-            LocalLlmBackend.LLAMA_CPP_LOCAL -> "$base/v1/models"
+            LocalLlmBackend.LLAMA_CPP_LOCAL,
+            LocalLlmBackend.VLLM_LOCAL -> "$base/v1/models"
             LocalLlmBackend.DETERMINISTIC_ONLY -> return@withContext false to emptyList()
         }
         runCatching {
@@ -796,7 +914,8 @@ object LocalAssistantEngine {
                     }
                 }
 
-                LocalLlmBackend.LLAMA_CPP_LOCAL -> {
+                LocalLlmBackend.LLAMA_CPP_LOCAL,
+                LocalLlmBackend.VLLM_LOCAL -> {
                     val payload = JSONObject().apply {
                         put("model", config.selectedModel)
                         put("temperature", 0.2)

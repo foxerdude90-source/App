@@ -67,7 +67,11 @@ enum class StudioToolId(
     VIDEO_LOOPER("Seamless Looper", "2×–5× continuous loop clip repeater", "studio_tool_looper"),
     FORENSICS("Forensic & Privacy", "Codec/GOP inspector & GPS metadata strip", "studio_tool_forensics"),
     COMPRESSOR("Precision Compressor", "Hardware H.264/HEVC & image optimizer", "studio_tool_compressor"),
-    CAPTIONS_STUDIO("Caption Studio", "10 offline fonts, SRT export & video burn-in", "studio_tool_captions"),
+    CAPTIONS_STUDIO("Caption Studio", "10 offline fonts, Whisper/VAD voice sync & video burn-in", "studio_tool_captions"),
+    VIDEO_BG_REMOVER("Video BG Remover (BEN3)", "BEN3/MODNet ONNX temporal video matting, green screen & CLI exporter", "studio_tool_video_bg_remover"),
+    AUDIO_STEM_DENOISE("Demucs & DeepFilterNet", "4-stem audio separation (Vocals/Drums/Bass/Other) & real-time voice denoiser", "studio_tool_audio_stem_denoise"),
+    JSON_LAB("JSON Lab (jq / gron / repair)", "simdjson/orjson scanner, jq pipe filters, gron flatten & LLM JSON repair", "studio_tool_json_lab"),
+    WORKFLOW_ENGINE("Temporal & Firecrawl", "Web-to-Markdown scraper & crash-safe durable checkpointed workflows", "studio_tool_workflow_engine"),
 }
 
 data class StudioUiState(
