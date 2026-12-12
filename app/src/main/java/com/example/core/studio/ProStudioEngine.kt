@@ -2,9 +2,13 @@ package com.example.core.studio
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaCodec
@@ -15,7 +19,10 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.annotation.FontRes
 import androidx.annotation.OptIn
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -58,19 +65,112 @@ enum class AspectRatioPreset(
     LANDSCAPE_16_9("16:9 Wide", 1920, 1080),
 }
 
-enum class WatermarkPosition(val label: String) {
-    TOP_LEFT("Top Left"),
-    TOP_RIGHT("Top Right"),
-    BOTTOM_LEFT("Bottom Left"),
-    BOTTOM_RIGHT("Bottom Right"),
-    CENTER("Center"),
+enum class WatermarkPosition(val label: String, val shortLabel: String) {
+    TOP_LEFT("Top Left", "TL"),
+    TOP_CENTER("Top Center", "TC"),
+    TOP_RIGHT("Top Right", "TR"),
+    CENTER_LEFT("Mid Left", "ML"),
+    CENTER("Center", "C"),
+    CENTER_RIGHT("Mid Right", "MR"),
+    BOTTOM_LEFT("Bottom Left", "BL"),
+    BOTTOM_CENTER("Bottom Center", "BC"),
+    BOTTOM_RIGHT("Bottom Right", "BR"),
 }
+
+enum class WatermarkMode(val label: String) {
+    TEXT_ONLY("Text Only"),
+    LOGO_ONLY("Logo Only"),
+    LOGO_AND_TEXT("Logo + Text"),
+}
+
+enum class WatermarkStyle(val label: String, val description: String) {
+    TRANSLUCENT_PILL("Translucent Pill", "Frosted glass badge"),
+    SOLID_BADGE("Solid Badge", "Non-transparent opaque pill"),
+    TRANSPARENT_GHOST("Transparent Text", "Translucent floating text"),
+    SOLID_TEXT("Solid Text", "Non-transparent crisp text"),
+    OUTLINE_HOLLOW("Hollow Outline", "Transparent fill, sharp stroke"),
+    NEON_GLOW("Neon Glow", "Luminous radiant glow"),
+    GLASS_BORDER("Glass Frame", "Frosted box + crisp border"),
+    DIAGONAL_TILED("Diagonal Grid", "Full-frame repeating shield"),
+}
+
+enum class WatermarkFont(
+    val label: String,
+    @FontRes val fontResId: Int,
+    val category: String,
+) {
+    PLUS_JAKARTA_SANS("Jakarta", R.font.plus_jakarta_sans, "Modern"),
+    MONTSERRAT("Montserrat", R.font.montserrat, "Clean"),
+    POPPINS("Poppins", R.font.poppins, "Geometric"),
+    CINZEL("Cinzel", R.font.cinzel, "Luxury"),
+    PLAYFAIR_DISPLAY("Playfair", R.font.playfair_display, "Editorial"),
+    LORA("Lora", R.font.lora, "Serif"),
+    BEBAS_NEUE("Bebas Neue", R.font.bebas_neue, "Cinema"),
+    ANTON("Anton", R.font.anton, "Impact"),
+    OSWALD("Oswald", R.font.oswald, "Tall"),
+    ORBITRON("Orbitron", R.font.orbitron, "Cyber"),
+    RIGHTEOUS("Righteous", R.font.righteous, "Retro"),
+    PACIFICO("Pacifico", R.font.pacifico, "Script"),
+    GREAT_VIBES("Great Vibes", R.font.great_vibes, "Calligraphy"),
+    PERMANENT_MARKER("Marker", R.font.permanent_marker, "Brush"),
+    BANGERS("Bangers", R.font.bangers, "Comic"),
+    JETBRAINS_MONO("JetBrains", R.font.jetbrains_mono, "Mono"),
+}
+
+enum class WatermarkLogoShape(val label: String) {
+    ORIGINAL("Original Alpha"),
+    ROUNDED("Rounded"),
+    CIRCLE("Circle"),
+}
+
+data class WatermarkColorOption(
+    val name: String,
+    val argb: Int,
+)
+
+val WatermarkTextColorPresets: List<WatermarkColorOption> = listOf(
+    WatermarkColorOption("Pure White", 0xFFFFFFFF.toInt()),
+    WatermarkColorOption("Obsidian", 0xFF0F172A.toInt()),
+    WatermarkColorOption("Studio Gold", 0xFFFBBF24.toInt()),
+    WatermarkColorOption("Electric Cyan", 0xFF22D3EE.toInt()),
+    WatermarkColorOption("Coral Rose", 0xFFFB7185.toInt()),
+    WatermarkColorOption("Indigo", 0xFF6366F1.toInt()),
+    WatermarkColorOption("Mint Emerald", 0xFF34D399.toInt()),
+    WatermarkColorOption("Violet", 0xFFC084FC.toInt()),
+)
+
+val WatermarkBadgeColorPresets: List<WatermarkColorOption> = listOf(
+    WatermarkColorOption("Slate Dark", 0xFF0F172A.toInt()),
+    WatermarkColorOption("Jet Black", 0xFF000000.toInt()),
+    WatermarkColorOption("Pure White", 0xFFFFFFFF.toInt()),
+    WatermarkColorOption("Deep Indigo", 0xFF312E81.toInt()),
+    WatermarkColorOption("Crimson", 0xFF881337.toInt()),
+    WatermarkColorOption("Forest", 0xFF064E3B.toInt()),
+    WatermarkColorOption("Royal Gold", 0xFF78350F.toInt()),
+)
 
 data class WatermarkConfig(
     val text: String = "@ClipperStudio",
+    val mode: WatermarkMode = WatermarkMode.TEXT_ONLY,
     val position: WatermarkPosition = WatermarkPosition.BOTTOM_RIGHT,
+    val style: WatermarkStyle = WatermarkStyle.TRANSLUCENT_PILL,
+    val font: WatermarkFont = WatermarkFont.PLUS_JAKARTA_SANS,
+    val isBold: Boolean = true,
+    val isItalic: Boolean = false,
+    val letterSpacingEm: Float = 0.02f,
+    val textColorArgb: Int = 0xFFFFFFFF.toInt(),
+    val badgeColorArgb: Int = 0xFF0F172A.toInt(),
     val opacity: Float = 0.82f,
     val scaleFactor: Float = 1.0f,
+    val rotationDegrees: Float = 0f,
+    val marginFraction: Float = 0.045f,
+    val shadowEnabled: Boolean = true,
+    val logoUriString: String? = null,
+    val logoOpacity: Float = 0.88f,
+    val logoScaleFactor: Float = 1.0f,
+    val logoShape: WatermarkLogoShape = WatermarkLogoShape.ORIGINAL,
+    val logoAutoTransparentBg: Boolean = false,
+    val logoMonochromeWhite: Boolean = false,
     val pillBackdrop: Boolean = true,
 )
 
@@ -283,7 +383,7 @@ object ProStudioEngine {
         )
     }
 
-    // 6. Custom Brand Watermark Burner
+    // 6. Custom Brand Watermark Burner (Fonts, Transparent/Solid Styles & Transparent Logo Support)
     @OptIn(UnstableApi::class)
     suspend fun burnWatermarkIntoVideo(
         context: Context,
@@ -296,7 +396,18 @@ object ProStudioEngine {
     ): File {
         val canvasW = videoWidth.takeIf { it > 0 } ?: 1080
         val canvasH = videoHeight.takeIf { it > 0 } ?: 1920
-        val stampBitmap = renderWatermarkBitmap(canvasW, canvasH, config)
+        val preparedLogo = if (config.mode != WatermarkMode.TEXT_ONLY && !config.logoUriString.isNullOrBlank()) {
+            loadPreparedLogoBitmap(context, Uri.parse(config.logoUriString), config)
+        } else {
+            null
+        }
+        val stampBitmap = renderWatermarkBitmap(
+            width = canvasW,
+            height = canvasH,
+            config = config,
+            context = context,
+            logoBitmap = preparedLogo,
+        )
         val overlay = object : BitmapOverlay() {
             override fun getBitmap(presentationTimeUs: Long): Bitmap = stampBitmap
         }
@@ -312,53 +423,403 @@ object ProStudioEngine {
             )
         } finally {
             if (!stampBitmap.isRecycled) stampBitmap.recycle()
+            if (preparedLogo != null && !preparedLogo.isRecycled) preparedLogo.recycle()
         }
     }
 
-    fun renderWatermarkBitmap(width: Int, height: Int, config: WatermarkConfig): Bitmap {
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        val label = config.text.trim().ifEmpty { "Clipper" }
-        val minEdge = min(width, height).toFloat()
-        val textSizePx = (minEdge * 0.042f * config.scaleFactor.coerceIn(0.6f, 2.0f)).coerceIn(22f, 140f)
-        val alphaInt = (config.opacity.coerceIn(0.15f, 1.0f) * 255f).roundToInt()
-
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(alphaInt, 255, 255, 255)
-            textSize = textSizePx
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setShadowLayer(textSizePx * 0.12f, 0f, textSizePx * 0.06f, Color.argb((alphaInt * 0.7f).roundToInt(), 0, 0, 0))
-        }
-
-        val textW = textPaint.measureText(label)
-        val fm = textPaint.fontMetrics
-        val textH = fm.descent - fm.ascent
-        val padX = textSizePx * 0.55f
-        val padY = textSizePx * 0.30f
-        val boxW = textW + padX * 2f
-        val boxH = textH + padY * 2f
-        val margin = minEdge * 0.045f
-
-        val left = when (config.position) {
-            WatermarkPosition.TOP_LEFT, WatermarkPosition.BOTTOM_LEFT -> margin
-            WatermarkPosition.TOP_RIGHT, WatermarkPosition.BOTTOM_RIGHT -> width - margin - boxW
-            WatermarkPosition.CENTER -> (width - boxW) * 0.5f
-        }
-        val top = when (config.position) {
-            WatermarkPosition.TOP_LEFT, WatermarkPosition.TOP_RIGHT -> margin
-            WatermarkPosition.BOTTOM_LEFT, WatermarkPosition.BOTTOM_RIGHT -> height - margin - boxH
-            WatermarkPosition.CENTER -> (height - boxH) * 0.5f
-        }
-
-        if (config.pillBackdrop) {
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb((alphaInt * 0.48f).roundToInt(), 15, 23, 42)
+    /**
+     * Decodes a user-selected logo image (PNG with native alpha, WebP, or JPG) and optionally
+     * knocks out solid corner-connected backgrounds into true transparency, applies monochrome
+     * white studio tinting, and clips to Original / Rounded / Circle.
+     */
+    suspend fun loadPreparedLogoBitmap(
+        context: Context,
+        logoUri: Uri,
+        config: WatermarkConfig,
+        maxDimensionPx: Int = 512,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val raw = try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(logoUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val maxRaw = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxRaw / (sample * 2) >= maxDimensionPx) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val rect = RectF(left, top, left + boxW, top + boxH)
-            canvas.drawRoundRect(rect, boxH * 0.42f, boxH * 0.42f, bgPaint)
+            context.contentResolver.openInputStream(logoUri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        } catch (_: Exception) {
+            null
+        } ?: return@withContext null
+
+        val argb = if (raw.config == Bitmap.Config.ARGB_8888) raw else raw.copy(Bitmap.Config.ARGB_8888, true).also { raw.recycle() }
+        val maxSide = max(argb.width, argb.height)
+        val scaled = if (maxSide > maxDimensionPx) {
+            val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+            val nw = (argb.width * ratio).roundToInt().coerceAtLeast(1)
+            val nh = (argb.height * ratio).roundToInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(argb, nw, nh, true).also { if (it !== argb) argb.recycle() }
+        } else {
+            argb
+        }
+        processLogoTransparencyAndShape(
+            source = scaled,
+            autoTransparentBg = config.logoAutoTransparentBg,
+            monochromeWhite = config.logoMonochromeWhite,
+            shape = config.logoShape,
+        ).also { processed ->
+            if (processed !== scaled && !scaled.isRecycled) scaled.recycle()
+        }
+    }
+
+    /**
+     * Pure pixel-level transparent logo processor:
+     * 1. Corner-seeded BFS background knock-out with feathered RGB distance matte (removes solid
+     *    white, off-white, or black studio backgrounds without eroding inner foreground details).
+     * 2. Optional pure-white monochrome stamp tint preserving original alpha channel.
+     * 3. Optional Rounded / Circle alpha clipping.
+     */
+    fun processLogoTransparencyAndShape(
+        source: Bitmap,
+        autoTransparentBg: Boolean,
+        monochromeWhite: Boolean,
+        shape: WatermarkLogoShape,
+    ): Bitmap {
+        val w = source.width.coerceAtLeast(1)
+        val h = source.height.coerceAtLeast(1)
+        val working = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(w * h)
+        source.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        if (autoTransparentBg && w >= 4 && h >= 4) {
+            val cornerIndices = intArrayOf(0, w - 1, (h - 1) * w, h * w - 1)
+            var opaqueCorners = 0
+            var rSum = 0
+            var gSum = 0
+            var bSum = 0
+            for (idx in cornerIndices) {
+                val c = pixels[idx]
+                if (Color.alpha(c) > 200) {
+                    opaqueCorners++
+                    rSum += Color.red(c)
+                    gSum += Color.green(c)
+                    bSum += Color.blue(c)
+                }
+            }
+            if (opaqueCorners >= 2) {
+                val bgR = rSum / opaqueCorners
+                val bgG = gSum / opaqueCorners
+                val bgB = bSum / opaqueCorners
+                val hardThresholdSq = 36 * 36 * 3
+                val featherThresholdSq = 68 * 68 * 3
+                val visited = BooleanArray(w * h)
+                val queue = IntArray(w * h)
+                var qHead = 0
+                var qTail = 0
+
+                fun enqueueIfBg(index: Int) {
+                    if (visited[index]) return
+                    val c = pixels[index]
+                    val a = Color.alpha(c)
+                    if (a < 24) {
+                        visited[index] = true
+                        queue[qTail++] = index
+                        return
+                    }
+                    val dr = Color.red(c) - bgR
+                    val dg = Color.green(c) - bgG
+                    val db = Color.blue(c) - bgB
+                    val distSq = dr * dr + dg * dg + db * db
+                    if (distSq <= featherThresholdSq) {
+                        visited[index] = true
+                        if (distSq <= hardThresholdSq) {
+                            pixels[index] = Color.argb(0, Color.red(c), Color.green(c), Color.blue(c))
+                            queue[qTail++] = index
+                        } else {
+                            val t = (distSq - hardThresholdSq).toFloat() / (featherThresholdSq - hardThresholdSq).toFloat()
+                            val newA = (a * t.coerceIn(0f, 1f)).roundToInt()
+                            pixels[index] = Color.argb(newA, Color.red(c), Color.green(c), Color.blue(c))
+                        }
+                    }
+                }
+
+                for (x in 0 until w) {
+                    enqueueIfBg(x)
+                    enqueueIfBg((h - 1) * w + x)
+                }
+                for (y in 0 until h) {
+                    enqueueIfBg(y * w)
+                    enqueueIfBg(y * w + (w - 1))
+                }
+                while (qHead < qTail) {
+                    val cur = queue[qHead++]
+                    val cx = cur % w
+                    val cy = cur / w
+                    if (cx > 0) enqueueIfBg(cur - 1)
+                    if (cx < w - 1) enqueueIfBg(cur + 1)
+                    if (cy > 0) enqueueIfBg(cur - w)
+                    if (cy < h - 1) enqueueIfBg(cur + w)
+                }
+            }
         }
 
-        canvas.drawText(label, left + padX, top + padY - fm.ascent, textPaint)
+        working.setPixels(pixels, 0, w, 0, 0, w, h)
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            if (monochromeWhite) {
+                colorFilter = PorterDuffColorFilter(Color.WHITE, PorterDuff.Mode.SRC_IN)
+            }
+        }
+        val clipPath = Path()
+        when (shape) {
+            WatermarkLogoShape.ORIGINAL -> Unit
+            WatermarkLogoShape.ROUNDED -> {
+                val radius = min(w, h) * 0.22f
+                clipPath.addRoundRect(RectF(0f, 0f, w.toFloat(), h.toFloat()), radius, radius, Path.Direction.CW)
+                canvas.clipPath(clipPath)
+            }
+            WatermarkLogoShape.CIRCLE -> {
+                val r = min(w, h) * 0.5f
+                clipPath.addCircle(w * 0.5f, h * 0.5f, r, Path.Direction.CW)
+                canvas.clipPath(clipPath)
+            }
+        }
+        canvas.drawBitmap(working, 0f, 0f, drawPaint)
+        working.recycle()
+        return out
+    }
+
+    private fun resolveWatermarkTypeface(context: Context?, config: WatermarkConfig): Typeface {
+        val styleBits = when {
+            config.isBold && config.isItalic -> Typeface.BOLD_ITALIC
+            config.isBold -> Typeface.BOLD
+            config.isItalic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val base = if (context != null) {
+            try {
+                ResourcesCompat.getFont(context, config.font.fontResId)
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        } ?: Typeface.SANS_SERIF
+        return Typeface.create(base, styleBits)
+    }
+
+    fun renderWatermarkBitmap(
+        width: Int,
+        height: Int,
+        config: WatermarkConfig,
+        context: Context? = null,
+        logoBitmap: Bitmap? = null,
+    ): Bitmap {
+        val safeW = width.coerceAtLeast(64)
+        val safeH = height.coerceAtLeast(64)
+        val bmp = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+
+        val effectiveStyle = if (!config.pillBackdrop && config.style == WatermarkStyle.TRANSLUCENT_PILL) {
+            WatermarkStyle.TRANSPARENT_GHOST
+        } else {
+            config.style
+        }
+
+        val showText = config.mode != WatermarkMode.LOGO_ONLY
+        val showLogo = config.mode != WatermarkMode.TEXT_ONLY && logoBitmap != null && !logoBitmap.isRecycled
+        val label = config.text.trim().ifEmpty { if (showLogo) "" else "Clipper" }
+
+        val minEdge = min(safeW, safeH).toFloat()
+        val textSizePx = (minEdge * 0.044f * config.scaleFactor.coerceIn(0.5f, 2.4f)).coerceIn(18f, 180f)
+        val baseAlpha = (config.opacity.coerceIn(0.10f, 1.0f) * 255f).roundToInt().coerceIn(25, 255)
+        val textAlpha = when (effectiveStyle) {
+            WatermarkStyle.SOLID_TEXT, WatermarkStyle.SOLID_BADGE -> 255
+            WatermarkStyle.TRANSPARENT_GHOST -> (baseAlpha * 0.62f).roundToInt().coerceIn(22, 230)
+            WatermarkStyle.DIAGONAL_TILED -> (baseAlpha * 0.34f).roundToInt().coerceIn(20, 170)
+            else -> baseAlpha
+        }
+        val textR = Color.red(config.textColorArgb)
+        val textG = Color.green(config.textColorArgb)
+        val textB = Color.blue(config.textColorArgb)
+        val badgeR = Color.red(config.badgeColorArgb)
+        val badgeG = Color.green(config.badgeColorArgb)
+        val badgeB = Color.blue(config.badgeColorArgb)
+
+        val tf = resolveWatermarkTypeface(context, config)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(textAlpha, textR, textG, textB)
+            textSize = textSizePx
+            typeface = tf
+            letterSpacing = config.letterSpacingEm.coerceIn(-0.04f, 0.35f)
+            if (effectiveStyle == WatermarkStyle.OUTLINE_HOLLOW) {
+                style = Paint.Style.STROKE
+                strokeWidth = (textSizePx * 0.065f).coerceIn(1.5f, 6.5f)
+                strokeJoin = Paint.Join.ROUND
+            } else {
+                style = Paint.Style.FILL
+            }
+            if (config.shadowEnabled && effectiveStyle != WatermarkStyle.NEON_GLOW && effectiveStyle != WatermarkStyle.DIAGONAL_TILED) {
+                val shadowAlpha = (textAlpha * 0.72f).roundToInt().coerceIn(20, 210)
+                setShadowLayer(textSizePx * 0.14f, 0f, textSizePx * 0.06f, Color.argb(shadowAlpha, 0, 0, 0))
+            }
+        }
+
+        val fm = textPaint.fontMetrics
+        val textW = if (showText && label.isNotEmpty()) textPaint.measureText(label) else 0f
+        val textH = if (showText && label.isNotEmpty()) (fm.descent - fm.ascent) else 0f
+
+        val logoTargetH = if (showLogo) {
+            val baseLogo = if (config.mode == WatermarkMode.LOGO_ONLY) {
+                minEdge * 0.15f * config.logoScaleFactor.coerceIn(0.45f, 2.2f)
+            } else {
+                (textH * 1.18f * config.logoScaleFactor.coerceIn(0.55f, 1.9f)).coerceAtLeast(minEdge * 0.045f)
+            }
+            baseLogo.coerceIn(24f, minEdge * 0.42f)
+        } else {
+            0f
+        }
+        val logoAspect = if (showLogo && logoBitmap != null && logoBitmap.height > 0) {
+            logoBitmap.width.toFloat() / logoBitmap.height.toFloat()
+        } else {
+            1f
+        }
+        val logoTargetW = (logoTargetH * logoAspect).coerceIn(0f, safeW * 0.55f)
+        val gapPx = if (showLogo && showText && label.isNotEmpty()) (textSizePx * 0.34f) else 0f
+
+        val contentW = logoTargetW + gapPx + textW
+        val contentH = max(logoTargetH, textH).coerceAtLeast(20f)
+        val hasBox = effectiveStyle == WatermarkStyle.TRANSLUCENT_PILL ||
+            effectiveStyle == WatermarkStyle.SOLID_BADGE ||
+            effectiveStyle == WatermarkStyle.GLASS_BORDER
+        val padX = if (hasBox) max(textSizePx * 0.52f, contentH * 0.36f) else textSizePx * 0.14f
+        val padY = if (hasBox) max(textSizePx * 0.28f, contentH * 0.20f) else textSizePx * 0.10f
+        val boxW = contentW + padX * 2f
+        val boxH = contentH + padY * 2f
+
+        val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            val effLogoOpacity = if (effectiveStyle == WatermarkStyle.DIAGONAL_TILED) {
+                config.logoOpacity.coerceIn(0.10f, 1.0f) * 0.38f
+            } else {
+                config.logoOpacity.coerceIn(0.10f, 1.0f)
+            }
+            alpha = (effLogoOpacity * 255f).roundToInt().coerceIn(20, 255)
+        }
+
+        fun drawWatermarkUnitAt(originX: Float, originY: Float) {
+            val rect = RectF(originX, originY, originX + boxW, originY + boxH)
+            when (effectiveStyle) {
+                WatermarkStyle.TRANSLUCENT_PILL -> {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((baseAlpha * 0.50f).roundToInt().coerceIn(24, 210), badgeR, badgeG, badgeB)
+                    }
+                    canvas.drawRoundRect(rect, boxH * 0.44f, boxH * 0.44f, bgPaint)
+                }
+                WatermarkStyle.SOLID_BADGE -> {
+                    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(255, badgeR, badgeG, badgeB)
+                    }
+                    canvas.drawRoundRect(rect, boxH * 0.44f, boxH * 0.44f, bgPaint)
+                }
+                WatermarkStyle.GLASS_BORDER -> {
+                    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb((baseAlpha * 0.24f).roundToInt().coerceIn(18, 120), badgeR, badgeG, badgeB)
+                    }
+                    val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.STROKE
+                        strokeWidth = (minEdge * 0.0028f).coerceIn(1.5f, 4f)
+                        color = Color.argb((baseAlpha * 0.78f).roundToInt().coerceIn(40, 235), textR, textG, textB)
+                    }
+                    canvas.drawRoundRect(rect, boxH * 0.28f, boxH * 0.28f, fillPaint)
+                    canvas.drawRoundRect(rect, boxH * 0.28f, boxH * 0.28f, strokePaint)
+                }
+                else -> Unit
+            }
+
+            var cursorX = originX + padX
+            if (showLogo && logoBitmap != null) {
+                val logoTop = originY + padY + (contentH - logoTargetH) * 0.5f
+                val dst = RectF(cursorX, logoTop, cursorX + logoTargetW, logoTop + logoTargetH)
+                canvas.drawBitmap(logoBitmap, null, dst, logoPaint)
+                cursorX += logoTargetW + gapPx
+            }
+
+            if (showText && label.isNotEmpty()) {
+                val baselineY = originY + padY + (contentH - textH) * 0.5f - fm.ascent
+                if (effectiveStyle == WatermarkStyle.NEON_GLOW) {
+                    val glowOuter = Paint(textPaint).apply {
+                        clearShadowLayer()
+                        color = Color.argb((textAlpha * 0.35f).roundToInt().coerceIn(25, 140), textR, textG, textB)
+                        style = Paint.Style.STROKE
+                        strokeWidth = (textSizePx * 0.18f).coerceIn(3f, 16f)
+                        strokeJoin = Paint.Join.ROUND
+                    }
+                    val glowInner = Paint(textPaint).apply {
+                        clearShadowLayer()
+                        color = Color.argb((textAlpha * 0.62f).roundToInt().coerceIn(45, 190), textR, textG, textB)
+                        style = Paint.Style.STROKE
+                        strokeWidth = (textSizePx * 0.08f).coerceIn(1.5f, 8f)
+                        strokeJoin = Paint.Join.ROUND
+                    }
+                    val coreWhite = Paint(textPaint).apply {
+                        clearShadowLayer()
+                        color = Color.argb(textAlpha, 255, 255, 255)
+                        style = Paint.Style.FILL
+                    }
+                    canvas.drawText(label, cursorX, baselineY, glowOuter)
+                    canvas.drawText(label, cursorX, baselineY, glowInner)
+                    canvas.drawText(label, cursorX, baselineY, coreWhite)
+                } else {
+                    canvas.drawText(label, cursorX, baselineY, textPaint)
+                }
+            }
+        }
+
+        if (effectiveStyle == WatermarkStyle.DIAGONAL_TILED) {
+            val angle = if (kotlin.math.abs(config.rotationDegrees) > 1f) config.rotationDegrees else -28f
+            val stepX = (boxW * 1.48f).coerceAtLeast(minEdge * 0.34f)
+            val stepY = (boxH * 2.85f).coerceAtLeast(minEdge * 0.22f)
+            val diag = kotlin.math.hypot(safeW.toDouble(), safeH.toDouble()).toFloat()
+            canvas.save()
+            canvas.rotate(angle, safeW * 0.5f, safeH * 0.5f)
+            var row = 0
+            var y = -diag * 0.35f
+            while (y < safeH + diag * 0.35f) {
+                val stagger = if (row % 2 == 1) stepX * 0.5f else 0f
+                var x = -diag * 0.35f + stagger
+                while (x < safeW + diag * 0.35f) {
+                    drawWatermarkUnitAt(x, y)
+                    x += stepX
+                }
+                y += stepY
+                row++
+            }
+            canvas.restore()
+            return bmp
+        }
+
+        val margin = minEdge * config.marginFraction.coerceIn(0.015f, 0.14f)
+        val left = when (config.position) {
+            WatermarkPosition.TOP_LEFT, WatermarkPosition.CENTER_LEFT, WatermarkPosition.BOTTOM_LEFT -> margin
+            WatermarkPosition.TOP_CENTER, WatermarkPosition.CENTER, WatermarkPosition.BOTTOM_CENTER -> (safeW - boxW) * 0.5f
+            WatermarkPosition.TOP_RIGHT, WatermarkPosition.CENTER_RIGHT, WatermarkPosition.BOTTOM_RIGHT -> safeW - margin - boxW
+        }.coerceIn(4f, (safeW - boxW - 4f).coerceAtLeast(4f))
+
+        val top = when (config.position) {
+            WatermarkPosition.TOP_LEFT, WatermarkPosition.TOP_CENTER, WatermarkPosition.TOP_RIGHT -> margin
+            WatermarkPosition.CENTER_LEFT, WatermarkPosition.CENTER, WatermarkPosition.CENTER_RIGHT -> (safeH - boxH) * 0.5f
+            WatermarkPosition.BOTTOM_LEFT, WatermarkPosition.BOTTOM_CENTER, WatermarkPosition.BOTTOM_RIGHT -> safeH - margin - boxH
+        }.coerceIn(4f, (safeH - boxH - 4f).coerceAtLeast(4f))
+
+        canvas.save()
+        if (kotlin.math.abs(config.rotationDegrees) > 0.25f) {
+            canvas.rotate(config.rotationDegrees, left + boxW * 0.5f, top + boxH * 0.5f)
+        }
+        drawWatermarkUnitAt(left, top)
+        canvas.restore()
         return bmp
     }
 

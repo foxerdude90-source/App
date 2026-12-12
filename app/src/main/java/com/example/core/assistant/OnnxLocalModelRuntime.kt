@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.content.Context
+import com.example.core.jsonlab.JsonAutoRepair
 import com.example.core.models.LocalAssistantArchitecture
 import com.example.core.models.OpenSourceModelHub
 import com.example.core.models.OpenSourceModelSpec
@@ -32,13 +33,27 @@ data class LocalModelInferenceResult(
     val tokensPerSec: Float,
 )
 
+private data class ModelGraphConfig(
+    val numKvHeads: Long = 2L,
+    val headDim: Long = 64L,
+    val decoderStartTokenId: Int? = null,
+    val bosTokenId: Int? = null,
+    val extraEosTokenIds: Set<Int> = emptySet(),
+)
+
 /**
  * Real on-device ONNX Runtime (`ai.onnxruntime.OrtSession`) generative language model engine.
- * Executes downloaded HuggingFace ONNX weights directly on CPU — zero cloud calls, zero simulation.
+ * Executes downloaded HuggingFace ONNX specialist weights directly on CPU — zero cloud calls, zero simulation.
  *
- * Supports:
- * - Seq2Seq Encoder-Decoder models (`Flan-T5-Small`: `encoder_model.onnx` + `decoder_model.onnx`)
- * - Causal LM ChatML models (`SmolLM2-135M`, `SmolLM2-360M`, `Qwen2.5-0.5B`: `model.onnx` with dynamic KV cache)
+ * Deep-wired architectures:
+ * - `CAUSAL_LM_CHATML`: Qwen2.5-0.5B, Qwen2.5-1.5B, Qwen2.5-Coder-0.5B (exact ChatML + dynamic KV cache)
+ * - `DEEPSEEK_R1_REASONER`: DeepSeek-R1-Distill-Qwen-1.5B (exact R1 template + `<think>` separation)
+ * - `BART_SUMMARIZER`: DistilBART-CNN-6-6 (clean prose-only encoder-decoder summarization, zero prompt echo)
+ *
+ * Anti-bug decoding guarantees:
+ * - Hard No-Repeat 3-Gram Blocking (prevents infinite phrase looping)
+ * - 64-token sliding repetition penalty + live stop-sequence & phrase-cycle truncation
+ * - Exact `config.json` KV-cache shapes and BART decoder start tokens
  */
 object OnnxLocalModelRuntime {
 
@@ -46,6 +61,7 @@ object OnnxLocalModelRuntime {
 
     private var loadedModelId: String? = null
     private var loadedSpec: OpenSourceModelSpec? = null
+    private var loadedConfig: ModelGraphConfig = ModelGraphConfig()
     private var tokenizer: HuggingFaceTokenizer? = null
     private var primarySession: OrtSession? = null
     private var decoderSession: OrtSession? = null
@@ -66,6 +82,7 @@ object OnnxLocalModelRuntime {
         tokenizer = null
         loadedModelId = null
         loadedSpec = null
+        loadedConfig = ModelGraphConfig()
     }
 
     suspend fun ensureModelLoaded(context: Context, spec: OpenSourceModelSpec): Boolean = mutex.withLock {
@@ -76,97 +93,62 @@ object OnnxLocalModelRuntime {
             if (!OpenSourceModelHub.isInstalled(context, spec.id)) {
                 return@withContext false
             }
-            releaseLocked()
-
-            val dir = OpenSourceModelHub.getModelTarget(context, spec)
-            val tokFile = File(dir, "tokenizer.json")
-            require(tokFile.isFile) { "Missing tokenizer.json for ${spec.title}." }
-
-            val env = try {
-                runCatching { System.loadLibrary("onnxruntime") }
-                OrtEnvironment.getEnvironment()
-            } catch (t: Throwable) {
-                var root: Throwable = t
-                while (root.cause != null && root.cause !== root) {
-                    root = root.cause!!
-                }
-                throw IllegalStateException(
-                    "ONNX Runtime failed to initialize: ${root.javaClass.simpleName}: ${root.message ?: "native library error"}",
-                    t,
-                )
-            }
-            val opts = OrtSession.SessionOptions().apply {
-                val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-                setIntraOpNumThreads(cores)
-                setInterOpNumThreads(1)
-                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
-            }
-
-            try {
-                val tok = HuggingFaceTokenizer.loadFromFile(tokFile)
-                when (spec.assistantArch) {
-                    LocalAssistantArchitecture.SEQ2SEQ_ENCODER_DECODER -> {
-                        val encFile = File(dir, "encoder_model.onnx")
-                        val decFile = File(dir, "decoder_model.onnx")
-                        require(encFile.isFile && decFile.isFile) {
-                            "Encoder/Decoder ONNX files missing for ${spec.title}."
-                        }
-                        primarySession = env.createSession(encFile.absolutePath, opts)
-                        decoderSession = env.createSession(decFile.absolutePath, opts)
-                    }
-                    LocalAssistantArchitecture.CAUSAL_LM_CHATML -> {
-                        val modelFile = File(dir, "model.onnx")
-                        require(modelFile.isFile) { "model.onnx missing for ${spec.title}." }
-                        primarySession = env.createSession(modelFile.absolutePath, opts)
-                        decoderSession = null
-                    }
-                    LocalAssistantArchitecture.NONE -> {
-                        error("${spec.title} is not an assistant text model.")
-                    }
-                }
-                tokenizer = tok
-                loadedModelId = spec.id
-                loadedSpec = spec
-                true
-            } catch (t: Throwable) {
-                releaseLocked()
-                throw IllegalStateException("Failed to initialize ${spec.title} ONNX runtime: ${t.message}", t)
-            }
+            loadInsideLock(context, spec)
+            true
         }
     }
 
     /**
-     * Runs real autoregressive ONNX inference on the loaded local model.
+     * Runs real autoregressive ONNX inference on the loaded local specialist model.
      */
     suspend fun generate(
         context: Context,
         spec: OpenSourceModelSpec,
         systemInstruction: String,
         userPrompt: String,
-        maxNewTokens: Int = 96,
+        maxNewTokens: Int = 128,
         onPartialText: ((String) -> Unit)? = null,
     ): LocalModelInferenceResult = mutex.withLock {
         withContext(Dispatchers.Default) {
             if (loadedModelId != spec.id || primarySession == null || tokenizer == null) {
-                // Release lock? We already hold it, so load inline
                 loadInsideLock(context, spec)
             }
             val tok = tokenizer ?: error("Tokenizer not loaded.")
             val session = primarySession ?: error("ONNX session not loaded.")
+            val cfg = loadedConfig
             val env = OrtEnvironment.getEnvironment()
             val startMs = System.currentTimeMillis()
+            val eosSet = tok.eosTokenIds + cfg.extraEosTokenIds
 
-            val (promptLen, generatedIds, finalText) = when (spec.assistantArch) {
-                LocalAssistantArchitecture.SEQ2SEQ_ENCODER_DECODER -> {
+            val (promptLen, generatedIds, rawText) = when (spec.assistantArch) {
+                LocalAssistantArchitecture.BART_SUMMARIZER -> {
                     val dec = decoderSession ?: error("Decoder ONNX session not loaded.")
-                    runSeq2Seq(
+                    // BART is a dedicated news/article summarizer — NEVER prepend system instructions!
+                    runBartSummarizer(
                         env = env,
                         encoder = session,
                         decoder = dec,
                         tokenizer = tok,
-                        prompt = "$systemInstruction\n\n$userPrompt",
-                        maxNewTokens = maxNewTokens.coerceIn(16, 128),
+                        config = cfg,
+                        eosSet = eosSet,
+                        sourceText = userPrompt.trim(),
+                        maxNewTokens = maxNewTokens.coerceIn(32, 140),
                         onPartialText = onPartialText,
+                    )
+                }
+                LocalAssistantArchitecture.DEEPSEEK_R1_REASONER -> {
+                    val prompt = buildDeepSeekPrompt(tok, systemInstruction, userPrompt)
+                    runCausalLm(
+                        env = env,
+                        session = session,
+                        tokenizer = tok,
+                        config = cfg,
+                        eosSet = eosSet,
+                        prompt = prompt,
+                        maxNewTokens = maxNewTokens.coerceIn(48, 220),
+                        onPartialText = { partial ->
+                            onPartialText?.invoke(formatDeepSeekOutput(partial))
+                        },
                     )
                 }
                 LocalAssistantArchitecture.CAUSAL_LM_CHATML -> {
@@ -181,12 +163,20 @@ object OnnxLocalModelRuntime {
                         env = env,
                         session = session,
                         tokenizer = tok,
+                        config = cfg,
+                        eosSet = eosSet,
                         prompt = chatPrompt,
-                        maxNewTokens = maxNewTokens.coerceIn(16, 128),
+                        maxNewTokens = maxNewTokens.coerceIn(32, 192),
                         onPartialText = onPartialText,
                     )
                 }
                 LocalAssistantArchitecture.NONE -> error("Unsupported assistant architecture.")
+            }
+
+            val cleaned = if (spec.assistantArch == LocalAssistantArchitecture.DEEPSEEK_R1_REASONER) {
+                formatDeepSeekOutput(rawText)
+            } else {
+                sanitizeGeneratedText(rawText)
             }
 
             val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
@@ -195,12 +185,41 @@ object OnnxLocalModelRuntime {
             LocalModelInferenceResult(
                 modelId = spec.id,
                 modelTitle = spec.title,
-                generatedText = finalText.trim(),
+                generatedText = cleaned,
                 promptTokenCount = promptLen,
                 generatedTokenCount = generatedIds.size,
                 elapsedMs = elapsed,
                 tokensPerSec = tps,
             )
+        }
+    }
+
+    private fun buildDeepSeekPrompt(
+        tokenizer: HuggingFaceTokenizer,
+        systemInstruction: String,
+        userPrompt: String,
+    ): String {
+        val bos = "<｜begin▁of▁sentence｜>"
+        val userTok = "<｜User｜>"
+        val asstTok = "<｜Assistant｜>"
+        return if (tokenizer.hasToken(userTok) && tokenizer.hasToken(asstTok)) {
+            buildString {
+                if (tokenizer.hasToken(bos)) append(bos)
+                append(systemInstruction.trim())
+                append("\n")
+                append(userTok)
+                append(userPrompt.trim())
+                append(asstTok)
+                append("<think>\n")
+            }
+        } else {
+            buildString {
+                append("<|im_start|>system\n")
+                append(systemInstruction.trim())
+                append("<|im_end|>\n<|im_start|>user\n")
+                append(userPrompt.trim())
+                append("<|im_end|>\n<|im_start|>assistant\n")
+            }
         }
     }
 
@@ -213,7 +232,19 @@ object OnnxLocalModelRuntime {
         val tokFile = File(dir, "tokenizer.json")
         require(tokFile.isFile) { "Missing tokenizer.json for ${spec.title}." }
 
-        val env = OrtEnvironment.getEnvironment()
+        val env = try {
+            runCatching { System.loadLibrary("onnxruntime") }
+            OrtEnvironment.getEnvironment()
+        } catch (t: Throwable) {
+            var root: Throwable = t
+            while (root.cause != null && root.cause !== root) {
+                root = root.cause!!
+            }
+            throw IllegalStateException(
+                "ONNX Runtime failed to initialize: ${root.javaClass.simpleName}: ${root.message ?: "native library error"}",
+                t,
+            )
+        }
         val opts = OrtSession.SessionOptions().apply {
             val cores = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
             setIntraOpNumThreads(cores)
@@ -222,18 +253,34 @@ object OnnxLocalModelRuntime {
         }
         try {
             val tok = HuggingFaceTokenizer.loadFromFile(tokFile)
+            val cfg = parseModelGraphConfig(File(dir, "config.json"))
             when (spec.assistantArch) {
-                LocalAssistantArchitecture.SEQ2SEQ_ENCODER_DECODER -> {
-                    primarySession = env.createSession(File(dir, "encoder_model.onnx").absolutePath, opts)
-                    decoderSession = env.createSession(File(dir, "decoder_model.onnx").absolutePath, opts)
+                LocalAssistantArchitecture.BART_SUMMARIZER -> {
+                    val encFile = listOf("encoder_model_quantized.onnx", "encoder_model.onnx")
+                        .map { File(dir, it) }
+                        .firstOrNull { it.isFile }
+                        ?: error("Missing encoder ONNX file for ${spec.title}.")
+                    val decFile = listOf("decoder_model_quantized.onnx", "decoder_model.onnx")
+                        .map { File(dir, it) }
+                        .firstOrNull { it.isFile }
+                        ?: error("Missing decoder ONNX file for ${spec.title}.")
+                    primarySession = env.createSession(encFile.absolutePath, opts)
+                    decoderSession = env.createSession(decFile.absolutePath, opts)
                 }
-                LocalAssistantArchitecture.CAUSAL_LM_CHATML -> {
-                    primarySession = env.createSession(File(dir, "model.onnx").absolutePath, opts)
+                LocalAssistantArchitecture.CAUSAL_LM_CHATML,
+                LocalAssistantArchitecture.DEEPSEEK_R1_REASONER,
+                -> {
+                    val modelFile = listOf("model_q4.onnx", "model_q4f16.onnx", "model.onnx")
+                        .map { File(dir, it) }
+                        .firstOrNull { it.isFile }
+                        ?: error("Missing ONNX model file for ${spec.title}.")
+                    primarySession = env.createSession(modelFile.absolutePath, opts)
                     decoderSession = null
                 }
                 LocalAssistantArchitecture.NONE -> error("Invalid assistant model.")
             }
             tokenizer = tok
+            loadedConfig = cfg
             loadedModelId = spec.id
             loadedSpec = spec
         } catch (t: Throwable) {
@@ -242,17 +289,55 @@ object OnnxLocalModelRuntime {
         }
     }
 
-    private suspend fun runSeq2Seq(
+    private fun parseModelGraphConfig(configFile: File): ModelGraphConfig {
+        if (!configFile.isFile) return ModelGraphConfig()
+        val obj = runCatching { JsonAutoRepair.parseObjectSafe(configFile.readText()) }.getOrNull()
+            ?: return ModelGraphConfig()
+        val hiddenSize = obj.optInt("hidden_size", obj.optInt("d_model", 896)).coerceAtLeast(64)
+        val numHeads = obj.optInt("num_attention_heads", obj.optInt("decoder_attention_heads", 14)).coerceAtLeast(1)
+        val kvHeads = obj.optInt("num_key_value_heads", numHeads).coerceAtLeast(1)
+        val headDim = obj.optInt("head_dim", hiddenSize / numHeads).coerceAtLeast(16)
+        val decStart = if (obj.has("decoder_start_token_id")) obj.optInt("decoder_start_token_id", -1).takeIf { it >= 0 } else null
+        val bos = if (obj.has("bos_token_id")) obj.optInt("bos_token_id", -1).takeIf { it >= 0 } else null
+        val extraEos = HashSet<Int>()
+        val rawEos = obj.opt("eos_token_id")
+        when (rawEos) {
+            is Number -> extraEos += rawEos.toInt()
+            is org.json.JSONArray -> {
+                for (i in 0 until rawEos.length()) {
+                    val id = rawEos.optInt(i, -1)
+                    if (id >= 0) extraEos += id
+                }
+            }
+        }
+        return ModelGraphConfig(
+            numKvHeads = kvHeads.toLong(),
+            headDim = headDim.toLong(),
+            decoderStartTokenId = decStart,
+            bosTokenId = bos,
+            extraEosTokenIds = extraEos,
+        )
+    }
+
+    private suspend fun runBartSummarizer(
         env: OrtEnvironment,
         encoder: OrtSession,
         decoder: OrtSession,
         tokenizer: HuggingFaceTokenizer,
-        prompt: String,
+        config: ModelGraphConfig,
+        eosSet: Set<Int>,
+        sourceText: String,
         maxNewTokens: Int,
         onPartialText: ((String) -> Unit)?,
     ): Triple<Int, List<Long>, String> {
-        val rawIds = tokenizer.encode(prompt, addEos = true)
-        val srcIds = if (rawIds.size > 384) rawIds.copyOfRange(0, 384) else rawIds
+        val rawIds = tokenizer.encode(sourceText, addBos = true, addEos = true)
+        val srcIds = if (rawIds.size > 512) {
+            val cut = rawIds.copyOfRange(0, 512)
+            cut[511] = (eosSet.firstOrNull() ?: 2).toLong()
+            cut
+        } else {
+            rawIds
+        }
         val srcLen = srcIds.size
         val attnMask = LongArray(srcLen) { 1L }
 
@@ -269,9 +354,16 @@ object OnnxLocalModelRuntime {
             encResult = encoder.run(encInputs)
             val hiddenTensor = encResult[0] as OnnxTensor
 
-            val decSequence = ArrayList<Long>(maxNewTokens + 1).apply { add(tokenizer.padTokenId.toLong()) }
+            // DistilBART-CNN starts decoder with [decoder_start_token_id=2 (</s>), forced_bos_token_id=0 (<s>)]
+            val startTok = (config.decoderStartTokenId ?: 2).toLong()
+            val bosTok = (config.bosTokenId ?: tokenizer.bosTokenId ?: 0).toLong()
+            val decSequence = ArrayList<Long>(maxNewTokens + 2).apply {
+                add(startTok)
+                if (bosTok != startTok) add(bosTok)
+            }
             val generated = ArrayList<Long>(maxNewTokens)
             val decInputNames = decoder.inputNames
+            val minTokensBeforeEos = 14
 
             for (step in 0 until maxNewTokens) {
                 if (!coroutineContext.isActive) break
@@ -291,12 +383,22 @@ object OnnxLocalModelRuntime {
 
                     decResult = decoder.run(decInputs)
                     val logitsTensor = decResult[0] as OnnxTensor
-                    val nextId = selectNextTokenFromLogits(logitsTensor, generated)
-                    if (nextId in tokenizer.eosTokenIds) break
+                    val blocked = computeNoRepeatNgramBlockedTokens(generated, ngramSize = 3).toMutableSet()
+                    if (step < minTokensBeforeEos) {
+                        blocked += eosSet
+                    }
+                    val nextId = selectNextTokenFromLogits(
+                        logitsTensor = logitsTensor,
+                        recentTokens = generated,
+                        blockedTokenIds = blocked,
+                    )
+                    if (nextId in eosSet) break
 
                     generated.add(nextId.toLong())
                     decSequence.add(nextId.toLong())
-                    onPartialText?.invoke(tokenizer.decode(generated.toLongArray()))
+                    val partial = sanitizeGeneratedText(tokenizer.decode(generated.toLongArray()))
+                    onPartialText?.invoke(partial)
+                    if (detectDegenerateRepetition(partial)) break
                 } finally {
                     decResult?.close()
                     decIdsTensor.close()
@@ -315,12 +417,14 @@ object OnnxLocalModelRuntime {
         env: OrtEnvironment,
         session: OrtSession,
         tokenizer: HuggingFaceTokenizer,
+        config: ModelGraphConfig,
+        eosSet: Set<Int>,
         prompt: String,
         maxNewTokens: Int,
         onPartialText: ((String) -> Unit)?,
     ): Triple<Int, List<Long>, String> {
-        val rawIds = tokenizer.encode(prompt, addEos = false)
-        val promptIds = if (rawIds.size > 384) rawIds.copyOfRange(rawIds.size - 384, rawIds.size) else rawIds
+        val rawIds = tokenizer.encode(prompt, addEos = false, addBos = false)
+        val promptIds = if (rawIds.size > 640) rawIds.copyOfRange(rawIds.size - 640, rawIds.size) else rawIds
         val promptLen = promptIds.size
 
         val inputInfo = session.inputInfo
@@ -333,9 +437,8 @@ object OnnxLocalModelRuntime {
         var totalSeqLen = promptLen
         var pastSequenceLen = 0
 
-        // Maintain owned KV cache tensors across steps
         var activeKvResult: OrtSession.Result? = null
-        var kvTensors = createEmptyKvCache(env, pastNames, inputInfo)
+        var kvTensors = createEmptyKvCache(env, pastNames, inputInfo, config)
 
         try {
             for (step in 0 until maxNewTokens) {
@@ -370,17 +473,26 @@ object OnnxLocalModelRuntime {
                     newResult = session.run(stepInputs)
                     val logitsIdx = outputNames.indexOfFirst { it == "logits" }.takeIf { it >= 0 } ?: 0
                     val logitsTensor = newResult[logitsIdx] as OnnxTensor
-                    val nextId = selectNextTokenFromLogits(logitsTensor, generated)
+                    val blocked = computeNoRepeatNgramBlockedTokens(generated, ngramSize = 3)
+                    val nextId = selectNextTokenFromLogits(
+                        logitsTensor = logitsTensor,
+                        recentTokens = generated,
+                        blockedTokenIds = blocked,
+                    )
 
-                    if (nextId in tokenizer.eosTokenIds) {
+                    if (nextId in eosSet) {
                         newResult.close()
                         break
                     }
 
                     generated.add(nextId.toLong())
-                    onPartialText?.invoke(tokenizer.decode(generated.toLongArray()))
+                    val partialRaw = tokenizer.decode(generated.toLongArray())
+                    if (containsStopBoundary(partialRaw) || detectDegenerateRepetition(partialRaw)) {
+                        newResult.close()
+                        break
+                    }
+                    onPartialText?.invoke(sanitizeGeneratedText(partialRaw))
 
-                    // Advance KV cache cleanly
                     if (pastNames.isNotEmpty()) {
                         val nextKv = LinkedHashMap<String, OnnxTensor>(pastNames.size)
                         for (pName in pastNames) {
@@ -390,7 +502,6 @@ object OnnxLocalModelRuntime {
                                 nextKv[pName] = newResult[outIdx] as OnnxTensor
                             }
                         }
-                        // Close previous step's KV owners AFTER running current step
                         if (activeKvResult != null) {
                             activeKvResult.close()
                         } else {
@@ -428,6 +539,7 @@ object OnnxLocalModelRuntime {
         env: OrtEnvironment,
         pastNames: List<String>,
         inputInfo: Map<String, ai.onnxruntime.NodeInfo>,
+        config: ModelGraphConfig,
     ): Map<String, OnnxTensor> {
         val map = LinkedHashMap<String, OnnxTensor>(pastNames.size)
         for (name in pastNames) {
@@ -438,9 +550,10 @@ object OnnxLocalModelRuntime {
                 val dim = rawShape[idx]
                 when {
                     idx == 0 -> 1L
-                    idx == 2 -> 0L // empty past sequence length on prefill step
+                    idx == 2 -> 0L
                     dim > 0L -> dim
-                    else -> if (idx == 1) 4L else 64L
+                    idx == 1 -> config.numKvHeads
+                    else -> config.headDim
                 }
             }
             val tensor = when (ti.type) {
@@ -458,10 +571,93 @@ object OnnxLocalModelRuntime {
     }
 
     /**
-     * Extracts final-position logits from [1, seqLen, vocabSize] FLOAT or FLOAT16 tensor,
-     * applies mild repetition penalty over recent tokens, and selects the top token.
+     * Pure mathematical No-Repeat N-Gram Blocker:
+     * Given token history `[t_0, ..., t_{k-1}]`, blocks any candidate token `x` that would
+     * complete an n-gram `[t_{k-n+1}, ..., t_{k-1}, x]` already emitted earlier in the output.
+     * Eliminates degenerate infinite loops (`Global Voices: # Global Voices: #...`).
      */
-    private fun selectNextTokenFromLogits(logitsTensor: OnnxTensor, recentTokens: List<Long>): Int {
+    internal fun computeNoRepeatNgramBlockedTokens(
+        history: List<Long>,
+        ngramSize: Int = 3,
+    ): Set<Int> {
+        if (ngramSize < 2 || history.size < ngramSize) return emptySet()
+        val prefixLen = ngramSize - 1
+        val tailStart = history.size - prefixLen
+        val blocked = HashSet<Int>()
+        for (i in 0..(history.size - ngramSize)) {
+            var matches = true
+            for (j in 0 until prefixLen) {
+                if (history[i + j] != history[tailStart + j]) {
+                    matches = false
+                    break
+                }
+            }
+            if (matches) {
+                blocked += history[i + prefixLen].toInt()
+            }
+        }
+        return blocked
+    }
+
+    internal fun containsStopBoundary(text: String): Boolean {
+        return text.contains("<|im_start|>") ||
+            text.contains("<|im_end|>") ||
+            text.contains("<｜User｜>") ||
+            text.contains("\nUser:") ||
+            text.contains("\nHuman:")
+    }
+
+    internal fun detectDegenerateRepetition(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.length < 48) return false
+        val tail = trimmed.takeLast(160)
+        for (unitLen in 10..40) {
+            if (tail.length < unitLen * 3) continue
+            val chunk = tail.takeLast(unitLen)
+            if (chunk.isBlank()) continue
+            val prev1 = tail.substring(tail.length - unitLen * 2, tail.length - unitLen)
+            val prev2 = tail.substring(tail.length - unitLen * 3, tail.length - unitLen * 2)
+            if (chunk == prev1 && chunk == prev2) return true
+        }
+        return false
+    }
+
+    internal fun sanitizeGeneratedText(raw: String): String {
+        var clean = raw
+        val stopMarkers = listOf("<|im_start|>", "<|im_end|>", "<｜User｜>", "<｜end▁of▁sentence｜>", "\nUser:", "\nHuman:")
+        for (marker in stopMarkers) {
+            val idx = clean.indexOf(marker)
+            if (idx >= 0) clean = clean.substring(0, idx)
+        }
+        // Collapse accidental trailing repeated phrase if loop breaker fired
+        val lines = clean.lines().map { it.trimEnd() }
+        val deduped = ArrayList<String>(lines.size)
+        for (line in lines) {
+            if (line.isNotBlank() && deduped.lastOrNull() == line) continue
+            deduped.add(line)
+        }
+        return deduped.joinToString("\n").trim()
+    }
+
+    internal fun formatDeepSeekOutput(raw: String): String {
+        val sanitized = sanitizeGeneratedText(raw)
+        val closeIdx = sanitized.indexOf("</think>")
+        if (closeIdx >= 0) {
+            val finalAnswer = sanitized.substring(closeIdx + "</think>".length).trim()
+            if (finalAnswer.isNotEmpty()) return finalAnswer
+        }
+        return sanitized.removePrefix("<think>").trim()
+    }
+
+    /**
+     * Extracts final-position logits from [1, seqLen, vocabSize] FLOAT or FLOAT16 tensor,
+     * masks no-repeat n-gram collisions, applies 64-token repetition penalty, and picks the top token.
+     */
+    private fun selectNextTokenFromLogits(
+        logitsTensor: OnnxTensor,
+        recentTokens: List<Long>,
+        blockedTokenIds: Set<Int> = emptySet(),
+    ): Int {
         val info = logitsTensor.info
         val shape = info.shape
         val seqLen = if (shape.size >= 3) shape[1].toInt().coerceAtLeast(1) else 1
@@ -469,7 +665,7 @@ object OnnxLocalModelRuntime {
         val offset = (seqLen - 1) * vocabSize
 
         val recentCounts = HashMap<Int, Int>()
-        for (i in max(0, recentTokens.size - 24) until recentTokens.size) {
+        for (i in max(0, recentTokens.size - 64) until recentTokens.size) {
             val id = recentTokens[i].toInt()
             recentCounts[id] = (recentCounts[id] ?: 0) + 1
         }
@@ -481,11 +677,12 @@ object OnnxLocalModelRuntime {
             val bb = logitsTensor.byteBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             val byteOffset = offset * 2
             for (v in 0 until vocabSize) {
+                if (v in blockedTokenIds) continue
                 val half = bb.getShort(byteOffset + v * 2).toInt() and 0xFFFF
                 var score = halfToFloat(half)
                 val count = recentCounts[v] ?: 0
                 if (count > 0) {
-                    val penalty = 1.15f + (count - 1) * 0.08f
+                    val penalty = 1.18f + (count - 1) * 0.08f
                     score = if (score > 0f) score / penalty else score * penalty
                 }
                 if (score > bestVal) {
@@ -496,10 +693,11 @@ object OnnxLocalModelRuntime {
         } else {
             val fb = logitsTensor.floatBuffer
             for (v in 0 until vocabSize) {
+                if (v in blockedTokenIds) continue
                 var score = fb.get(offset + v)
                 val count = recentCounts[v] ?: 0
                 if (count > 0) {
-                    val penalty = 1.15f + (count - 1) * 0.08f
+                    val penalty = 1.18f + (count - 1) * 0.08f
                     score = if (score > 0f) score / penalty else score * penalty
                 }
                 if (score > bestVal) {
@@ -532,3 +730,4 @@ object OnnxLocalModelRuntime {
         return java.lang.Float.intBitsToFloat(bits)
     }
 }
+

@@ -8,9 +8,10 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Real pure-Kotlin HuggingFace `tokenizer.json` tokenizer supporting:
- * - Unigram / SentencePiece (Flan-T5 / T5) with Viterbi DP segmentation
- * - Byte-Level BPE (SmolLM2, Qwen2.5, GPT-2) with merge ranks & byte-to-unicode mapping
- * - Special / added token exact matching (`<|im_start|>`, `<|im_end|>`, `</s>`, etc.)
+ * - Byte-Level BPE for Qwen2.5 / Qwen2.5-Coder / DeepSeek-R1 (single-digit `\p{N}` splitting)
+ * - Byte-Level BPE for BART / DistilBART / RoBERTa (`add_prefix_space`, `<s>` / `</s>`)
+ * - Unigram / SentencePiece with Viterbi DP segmentation
+ * - Exact special & added token matching (`<|im_start|>`, `<|im_end|>`, `<｜User｜>`, `<s>`, `</s>`, etc.)
  */
 class HuggingFaceTokenizer private constructor(
     val modelType: String,
@@ -20,19 +21,33 @@ class HuggingFaceTokenizer private constructor(
     private val specialTokenIds: Set<Int>,
     private val bpeRanks: Map<Pair<String, String>, Int>,
     private val unigramScores: Map<String, Double>,
+    val bosTokenId: Int?,
     val eosTokenIds: Set<Int>,
     val padTokenId: Int,
     val unkTokenId: Int,
     private val usesByteLevel: Boolean,
+    private val splitSingleDigits: Boolean,
+    private val addPrefixSpace: Boolean,
 ) {
 
-    fun encode(text: String, addEos: Boolean = false): LongArray {
-        if (text.isEmpty()) return if (addEos) longArrayOf(eosTokenIds.firstOrNull()?.toLong() ?: 1L) else LongArray(0)
-        val result = ArrayList<Long>(text.length / 3 + 8)
-        val sortedSpecials = specialTokens.keys.sortedByDescending { it.length }
+    fun hasToken(symbol: String): Boolean = tokenToId.containsKey(symbol)
 
+    fun tokenId(symbol: String): Int? = tokenToId[symbol]
+
+    fun encode(text: String, addEos: Boolean = false, addBos: Boolean = false): LongArray {
+        val result = ArrayList<Long>(text.length / 3 + 10)
+        if (addBos && bosTokenId != null) {
+            result.add(bosTokenId.toLong())
+        }
+        if (text.isEmpty()) {
+            if (addEos) eosTokenIds.firstOrNull()?.let { result.add(it.toLong()) }
+            return result.toLongArray()
+        }
+
+        val sortedSpecials = specialTokens.keys.sortedByDescending { it.length }
         var idx = 0
         val buffer = StringBuilder()
+        var isFirstTextChunk = true
         while (idx < text.length) {
             var matchedSpecial: String? = null
             for (sp in sortedSpecials) {
@@ -43,8 +58,9 @@ class HuggingFaceTokenizer private constructor(
             }
             if (matchedSpecial != null) {
                 if (buffer.isNotEmpty()) {
-                    encodeChunkInto(buffer.toString(), result)
+                    encodeChunkInto(buffer.toString(), isFirstTextChunk, result)
                     buffer.setLength(0)
+                    isFirstTextChunk = false
                 }
                 specialTokens[matchedSpecial]?.let { result.add(it.toLong()) }
                 idx += matchedSpecial.length
@@ -54,7 +70,7 @@ class HuggingFaceTokenizer private constructor(
             }
         }
         if (buffer.isNotEmpty()) {
-            encodeChunkInto(buffer.toString(), result)
+            encodeChunkInto(buffer.toString(), isFirstTextChunk, result)
         }
         if (addEos) {
             eosTokenIds.firstOrNull()?.let { result.add(it.toLong()) }
@@ -88,16 +104,15 @@ class HuggingFaceTokenizer private constructor(
         }
     }
 
-    private fun encodeChunkInto(chunk: String, out: MutableList<Long>) {
+    private fun encodeChunkInto(chunk: String, isFirstChunk: Boolean, out: MutableList<Long>) {
         when (modelType) {
             "Unigram" -> encodeUnigram(chunk, out)
-            "BPE" -> encodeBpe(chunk, out)
+            "BPE" -> encodeBpe(chunk, isFirstChunk, out)
             else -> encodeGreedy(chunk, out)
         }
     }
 
     private fun encodeUnigram(text: String, out: MutableList<Long>) {
-        // SentencePiece replaces whitespace with U+2581 ('▁') and prefixes leading space
         val normalized = ("\u2581" + text.trim().replace(Regex("\\s+"), "\u2581"))
         val n = normalized.length
         if (n == 0) return
@@ -145,9 +160,14 @@ class HuggingFaceTokenizer private constructor(
         out.addAll(rev)
     }
 
-    private fun encodeBpe(text: String, out: MutableList<Long>) {
-        // Split into GPT/Qwen-style pre-tokens preserving leading spaces & punctuation
-        val words = BPE_PRETOKEN_REGEX.findAll(text).map { it.value }.toList()
+    private fun encodeBpe(text: String, isFirstChunk: Boolean, out: MutableList<Long>) {
+        val prepared = if (addPrefixSpace && isFirstChunk && text.isNotEmpty() && !text[0].isWhitespace()) {
+            " $text"
+        } else {
+            text
+        }
+        val regex = if (splitSingleDigits) QWEN_PRETOKEN_REGEX else BPE_PRETOKEN_REGEX
+        val words = regex.findAll(prepared).map { it.value }.toList()
         for (word in words) {
             val encodedWord = if (usesByteLevel) encodeByteLevel(word) else word
             val direct = tokenToId[encodedWord]
@@ -161,7 +181,6 @@ class HuggingFaceTokenizer private constructor(
                 if (id != null) {
                     out.add(id.toLong())
                 } else {
-                    // Fallback to individual characters if piece missing
                     for (ch in piece) {
                         out.add((tokenToId[ch.toString()] ?: unkTokenId).toLong())
                     }
@@ -227,9 +246,14 @@ class HuggingFaceTokenizer private constructor(
     }
 
     companion object {
-        private val BPE_PRETOKEN_REGEX = Regex("""'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
+        // GPT-2 / BART / RoBERTa ByteLevel BPE pre-tokenizer
+        private val BPE_PRETOKEN_REGEX =
+            Regex("""'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+""")
 
-        // Standard GPT-2 / HuggingFace ByteLevel unicode table
+        // Qwen2 / Qwen2.5 / DeepSeek-R1-Distill-Qwen pre-tokenizer: splits numbers single-digit (`\p{N}`)
+        private val QWEN_PRETOKEN_REGEX =
+            Regex("""(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+""")
+
         private val BYTE_TO_CHAR: CharArray
         private val CHAR_TO_BYTE: Map<Char, Byte>
 
@@ -366,19 +390,42 @@ class HuggingFaceTokenizer private constructor(
 
             val decoderObj = root.optJSONObject("decoder")
             val preTokObj = root.optJSONObject("pre_tokenizer")
+            val preTokRaw = preTokObj?.toString().orEmpty()
             val usesByteLevel = type == "BPE" && (
                 decoderObj?.optString("type", "")?.contains("ByteLevel", ignoreCase = true) == true ||
-                    preTokObj?.toString()?.contains("ByteLevel", ignoreCase = true) == true
+                    preTokRaw.contains("ByteLevel", ignoreCase = true)
                 )
+            val splitSingleDigits = preTokRaw.contains("\\p{N}|") ||
+                tokenToId.containsKey("<|im_start|>") ||
+                tokenToId.containsKey("<｜begin▁of▁sentence｜>")
+            val addPrefixSpace = preTokRaw.contains("\"add_prefix_space\":true", ignoreCase = true) ||
+                preTokRaw.contains("\"add_prefix_space\": true", ignoreCase = true)
 
             val eosIds = HashSet<Int>()
-            listOf("<|im_end|>", "<|endoftext|>", "</s>", "<|eot_id|>", "<eos>").forEach { sym ->
+            listOf(
+                "<|im_end|>",
+                "<|endoftext|>",
+                "<｜end▁of▁sentence｜>",
+                "<|end_of_sentence|>",
+                "</s>",
+                "<|eot_id|>",
+                "<eos>",
+            ).forEach { sym ->
                 tokenToId[sym]?.let {
                     eosIds += it
                     specialTokenIds += it
                 }
             }
             if (eosIds.isEmpty()) eosIds += 1
+
+            val bosId = listOf(
+                "<｜begin▁of▁sentence｜>",
+                "<s>",
+                "<|begin_of_text|>",
+                "<bos>",
+            ).firstNotNullOfOrNull { sym ->
+                tokenToId[sym]?.also { specialTokenIds += it }
+            }
 
             val padId = tokenToId["<pad>"] ?: tokenToId["<|endoftext|>"] ?: 0
             val unkId = model.optInt("unk_id", -1).takeIf { it >= 0 }
@@ -393,11 +440,15 @@ class HuggingFaceTokenizer private constructor(
                 specialTokenIds = specialTokenIds,
                 bpeRanks = bpeRanks,
                 unigramScores = unigramScores,
+                bosTokenId = bosId,
                 eosTokenIds = eosIds,
                 padTokenId = padId,
                 unkTokenId = unkId,
                 usesByteLevel = usesByteLevel,
+                splitSingleDigits = splitSingleDigits,
+                addPrefixSpace = addPrefixSpace,
             )
         }
     }
 }
+

@@ -148,7 +148,7 @@ fun LocalAssistantScreen(
                         }
                     }
 
-                    // Internal Self-Healing JSON Badge + Auto-Trigger Switches
+                    // Internal Self-Healing JSON Badge + Anti-Loop Runtime Badge
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -159,7 +159,7 @@ fun LocalAssistantScreen(
                             shape = RoundedCornerShape(8.dp),
                         ) {
                             Text(
-                                text = "ONNX RUNTIME • ZERO SIMULATION",
+                                text = "ONNX SPECIALISTS • ANTI-LOOP 3-GRAM",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = JetBrainsMono,
                                     fontWeight = FontWeight.Bold,
@@ -173,7 +173,7 @@ fun LocalAssistantScreen(
                             shape = RoundedCornerShape(8.dp),
                         ) {
                             Text(
-                                text = "AUTO JSON REPAIR: ON (${hub.jsonRepairsCount})",
+                                text = "AUTO JSON: ON (${hub.jsonRepairsCount})",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFamily = JetBrainsMono,
                                     fontWeight = FontWeight.SemiBold,
@@ -186,6 +186,12 @@ fun LocalAssistantScreen(
 
                     if (hub.isActivated) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AutomationToggleRow(
+                                label = "Smart Auto-Route to best installed specialist (Math, Code, Web Summary)",
+                                checked = hub.autoRouteByTask,
+                                onToggle = { viewModel.setAutomationToggles(autoRouteByTask = it) },
+                                tag = "assistant_toggle_autoroute",
+                            )
                             AutomationToggleRow(
                                 label = "Auto-assist after Media Downloader saves",
                                 checked = hub.autoTriggerOnDownload,
@@ -265,13 +271,20 @@ fun LocalAssistantScreen(
                 }
             }
 
-            // 2. Downloadable Real On-Device ONNX Models Catalog
+            // 2. Downloadable Strong Task-Specific Local ONNX Specialists
             item {
-                Text(
-                    text = "Downloadable Local ONNX Models",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = InkObsidian,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Task-Specific Local ONNX Specialists",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = InkObsidian,
+                    )
+                    Text(
+                        text = "Strong Qwen2.5, DeepSeek-R1 & DistilBART models — download one or more and tap Activate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSlate,
+                    )
+                }
             }
 
             items(state.models, key = { it.spec.id }) { status ->
@@ -534,17 +547,35 @@ private fun LocalOnnxModelCard(
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMono),
                         color = InkSlate,
                     )
-                    if (spec.strengthsTag.isNotBlank()) {
-                        Surface(
-                            color = if (isActive) ClipperEmeraldSoft else ClipperIndigoSoft,
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = if (isActive) "ACTIVE RIGHT-HAND" else spec.strengthsTag,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (isActive) ClipperEmerald else ClipperIndigo,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (spec.taskRole.badge.isNotBlank()) {
+                            Surface(
+                                color = ClipperCyanSoft,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = spec.taskRole.badge,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ClipperCyan,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (spec.strengthsTag.isNotBlank()) {
+                            Surface(
+                                color = if (isActive) ClipperEmeraldSoft else ClipperIndigoSoft,
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = if (isActive) "ACTIVE RIGHT-HAND" else spec.strengthsTag,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isActive) ClipperEmerald else ClipperIndigo,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                 }

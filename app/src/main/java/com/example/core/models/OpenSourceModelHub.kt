@@ -30,8 +30,21 @@ enum class ModelArchiveType {
 
 enum class LocalAssistantArchitecture {
     NONE,
-    SEQ2SEQ_ENCODER_DECODER,
     CAUSAL_LM_CHATML,
+    DEEPSEEK_R1_REASONER,
+    BART_SUMMARIZER,
+}
+
+enum class LocalAssistantTaskRole(
+    val badge: String,
+    val shortTitle: String,
+) {
+    NONE("", ""),
+    GENERAL_WORKFLOW("GENERAL & MEDIA", "Fast All-Rounder"),
+    DEEP_REASONING("FLAGSHIP PRO", "Deep Chat & Analysis"),
+    MATH_AND_LOGIC("MATH & LOGIC", "Step-by-Step Reasoning"),
+    CODE_AND_LINKS("CODE & LINKS", "HTML, URLs & Scripts"),
+    WEB_SUMMARIZER("WEB SUMMARIZER", "Article & Page Digest"),
 }
 
 data class ModelBundleFile(
@@ -57,6 +70,7 @@ data class OpenSourceModelSpec(
     val hfRepoId: String? = null,
     val bundleFiles: List<ModelBundleFile> = emptyList(),
     val assistantArch: LocalAssistantArchitecture = LocalAssistantArchitecture.NONE,
+    val taskRole: LocalAssistantTaskRole = LocalAssistantTaskRole.NONE,
     val strengthsTag: String = "",
 )
 
@@ -84,14 +98,21 @@ object OpenSourceModelHub {
     const val ID_DEEPFILTERNET3 = "deepfilternet3_onnx"
     const val ID_DEMUCS_HT = "demucs_ht_onnx"
 
-    // Real On-Device Local AI Assistant ONNX Models (executed directly via onnxruntime-android)
-    const val ID_ASSISTANT_FLAN_T5_SMALL = "assistant_flan_t5_small_onnx"
-    const val ID_ASSISTANT_SMOLLM2_135M = "assistant_smollm2_135m_onnx"
-    const val ID_ASSISTANT_SMOLLM2_360M = "assistant_smollm2_360m_onnx"
+    // Strong Task-Specific On-Device Local AI Assistant ONNX Models (executed directly via onnxruntime-android)
     const val ID_ASSISTANT_QWEN25_05B = "assistant_qwen25_05b_onnx"
+    const val ID_ASSISTANT_QWEN25_15B = "assistant_qwen25_15b_onnx"
+    const val ID_ASSISTANT_DEEPSEEK_R1_15B = "assistant_deepseek_r1_15b_onnx"
+    const val ID_ASSISTANT_QWEN25_CODER_05B = "assistant_qwen25_coder_05b_onnx"
+    const val ID_ASSISTANT_DISTILBART_SUMMARIZER = "assistant_distilbart_cnn_onnx"
 
     // Legacy alias preserved for compatibility
     const val ID_LLAMACPP_QWEN_05B = ID_ASSISTANT_QWEN25_05B
+
+    private val LEGACY_WEAK_MODEL_DIRS = listOf(
+        "assistant_flan_t5_small",
+        "assistant_smollm2_135m",
+        "assistant_smollm2_360m",
+    )
 
     val catalog: List<OpenSourceModelSpec> = listOf(
         // 1. Speech ASR for exact Voice-Synced Captions (Official k2-fsa/sherpa-onnx GitHub Release)
@@ -198,129 +219,189 @@ object OpenSourceModelHub {
             repoUrl = "https://huggingface.co/StemSplitio/htdemucs-onnx",
             hfRepoId = "StemSplitio/htdemucs-onnx",
         ),
-        // 5. Real On-Device Local AI Assistant ONNX Models (Download -> Activate -> Automate Across App)
-        OpenSourceModelSpec(
-            id = ID_ASSISTANT_FLAN_T5_SMALL,
-            title = "Flan-T5 Small Instruct (INT8 ONNX)",
-            libraryName = "Google Flan-T5 / Xenova ONNX",
-            subtitle = "Ultra-fast ~93 MB Seq2Seq model for instant summaries, link extraction & post-download automation on any phone",
-            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
-            downloadUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/onnx/encoder_model_quantized.onnx",
-            localFileName = "assistant_flan_t5_small",
-            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
-            approxSizeMb = 93,
-            license = "Apache-2.0",
-            repoUrl = "https://huggingface.co/Xenova/flan-t5-small",
-            hfRepoId = "Xenova/flan-t5-small",
-            assistantArch = LocalAssistantArchitecture.SEQ2SEQ_ENCODER_DECODER,
-            strengthsTag = "ULTRA-FAST • LOW RAM",
-            bundleFiles = listOf(
-                ModelBundleFile(
-                    relativePath = "tokenizer.json",
-                    downloadUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/tokenizer.json",
-                    minExpectedBytes = 10_000L,
-                ),
-                ModelBundleFile(
-                    relativePath = "encoder_model.onnx",
-                    downloadUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/onnx/encoder_model_quantized.onnx",
-                    fallbackUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/onnx/encoder_model_int8.onnx",
-                    minExpectedBytes = 500_000L,
-                ),
-                ModelBundleFile(
-                    relativePath = "decoder_model.onnx",
-                    downloadUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/onnx/decoder_model_quantized.onnx",
-                    fallbackUrl = "https://huggingface.co/Xenova/flan-t5-small/resolve/main/onnx/decoder_model_int8.onnx",
-                    minExpectedBytes = 500_000L,
-                ),
-            ),
-        ),
-        OpenSourceModelSpec(
-            id = ID_ASSISTANT_SMOLLM2_135M,
-            title = "SmolLM2-135M Instruct (INT8 ONNX)",
-            libraryName = "HuggingFaceTB SmolLM2",
-            subtitle = "Compact 135M conversational & instruction-following causal LLM running natively on-device via ONNX Runtime",
-            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
-            downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX/resolve/main/onnx/model_quantized.onnx",
-            fallbackUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX/resolve/main/onnx/model_int8.onnx",
-            localFileName = "assistant_smollm2_135m",
-            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
-            approxSizeMb = 137,
-            license = "Apache-2.0",
-            repoUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX",
-            hfRepoId = "onnx-community/SmolLM2-135M-Instruct-ONNX",
-            assistantArch = LocalAssistantArchitecture.CAUSAL_LM_CHATML,
-            strengthsTag = "RECOMMENDED • CHAT + WORKFLOWS",
-            bundleFiles = listOf(
-                ModelBundleFile(
-                    relativePath = "tokenizer.json",
-                    downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX/resolve/main/tokenizer.json",
-                    minExpectedBytes = 10_000L,
-                ),
-                ModelBundleFile(
-                    relativePath = "model.onnx",
-                    downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX/resolve/main/onnx/model_quantized.onnx",
-                    fallbackUrl = "https://huggingface.co/onnx-community/SmolLM2-135M-Instruct-ONNX/resolve/main/onnx/model_q4.onnx",
-                    minExpectedBytes = 1_000_000L,
-                ),
-            ),
-        ),
-        OpenSourceModelSpec(
-            id = ID_ASSISTANT_SMOLLM2_360M,
-            title = "SmolLM2-360M Instruct (Q4 ONNX)",
-            libraryName = "HuggingFaceTB SmolLM2",
-            subtitle = "Balanced 360M instruction model for deep page crawl extraction, smart workflow routing & structured outputs",
-            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
-            downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX/resolve/main/onnx/model_q4.onnx",
-            fallbackUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX/resolve/main/onnx/model_quantized.onnx",
-            localFileName = "assistant_smollm2_360m",
-            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
-            approxSizeMb = 260,
-            license = "Apache-2.0",
-            repoUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX",
-            hfRepoId = "onnx-community/SmolLM2-360M-Instruct-ONNX",
-            assistantArch = LocalAssistantArchitecture.CAUSAL_LM_CHATML,
-            strengthsTag = "BALANCED • DEEP EXTRACTION",
-            bundleFiles = listOf(
-                ModelBundleFile(
-                    relativePath = "tokenizer.json",
-                    downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX/resolve/main/tokenizer.json",
-                    minExpectedBytes = 10_000L,
-                ),
-                ModelBundleFile(
-                    relativePath = "model.onnx",
-                    downloadUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX/resolve/main/onnx/model_q4.onnx",
-                    fallbackUrl = "https://huggingface.co/onnx-community/SmolLM2-360M-Instruct-ONNX/resolve/main/onnx/model_quantized.onnx",
-                    minExpectedBytes = 1_000_000L,
-                ),
-            ),
-        ),
+        // 5. Strong Task-Specific On-Device Local AI Assistant ONNX Specialists
         OpenSourceModelSpec(
             id = ID_ASSISTANT_QWEN25_05B,
             title = "Qwen2.5-0.5B Instruct (Q4 ONNX)",
-            libraryName = "Alibaba Qwen2.5 ONNX",
-            subtitle = "Flagship 0.5B multilingual assistant for accurate summaries, link triage, JSON repair & multi-step workflows",
+            libraryName = "Alibaba Qwen2.5 • onnx-community",
+            subtitle = "Fast, reliable everyday assistant for chat, media download triage, link classification & structured responses without prompt echoing.",
             category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
             downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/onnx/model_q4.onnx",
             fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
             localFileName = "assistant_qwen25_05b",
             archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
-            approxSizeMb = 390,
+            approxSizeMb = 650,
             license = "Apache-2.0",
             repoUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct",
             hfRepoId = "onnx-community/Qwen2.5-0.5B-Instruct",
             assistantArch = LocalAssistantArchitecture.CAUSAL_LM_CHATML,
-            strengthsTag = "HIGH PRECISION • MULTILINGUAL",
+            taskRole = LocalAssistantTaskRole.GENERAL_WORKFLOW,
+            strengthsTag = "RECOMMENDED • FAST ALL-ROUNDER",
             bundleFiles = listOf(
+                ModelBundleFile(
+                    relativePath = "config.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/config.json",
+                    minExpectedBytes = 128L,
+                ),
                 ModelBundleFile(
                     relativePath = "tokenizer.json",
                     downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/tokenizer.json",
-                    minExpectedBytes = 10_000L,
+                    minExpectedBytes = 100_000L,
                 ),
                 ModelBundleFile(
-                    relativePath = "model.onnx",
+                    relativePath = "model_q4.onnx",
                     downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/onnx/model_q4.onnx",
                     fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
-                    minExpectedBytes = 1_000_000L,
+                    minExpectedBytes = 10_000_000L,
+                ),
+            ),
+        ),
+        OpenSourceModelSpec(
+            id = ID_ASSISTANT_QWEN25_15B,
+            title = "Qwen2.5-1.5B Instruct (Q4 ONNX)",
+            libraryName = "Alibaba Qwen2.5 • onnx-community",
+            subtitle = "Flagship 1.5B instruction model for high-accuracy conversation, deep webpage analysis, multi-step workflows & clean formatting.",
+            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
+            downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/onnx/model_q4.onnx",
+            fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
+            localFileName = "assistant_qwen25_15b",
+            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
+            approxSizeMb = 1180,
+            license = "Apache-2.0",
+            repoUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct",
+            hfRepoId = "onnx-community/Qwen2.5-1.5B-Instruct",
+            assistantArch = LocalAssistantArchitecture.CAUSAL_LM_CHATML,
+            taskRole = LocalAssistantTaskRole.DEEP_REASONING,
+            strengthsTag = "FLAGSHIP 1.5B • PRO QUALITY",
+            bundleFiles = listOf(
+                ModelBundleFile(
+                    relativePath = "config.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/config.json",
+                    minExpectedBytes = 128L,
+                ),
+                ModelBundleFile(
+                    relativePath = "tokenizer.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/tokenizer.json",
+                    minExpectedBytes = 100_000L,
+                ),
+                ModelBundleFile(
+                    relativePath = "model_q4.onnx",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/onnx/model_q4.onnx",
+                    fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-1.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
+                    minExpectedBytes = 50_000_000L,
+                ),
+            ),
+        ),
+        OpenSourceModelSpec(
+            id = ID_ASSISTANT_DEEPSEEK_R1_15B,
+            title = "DeepSeek-R1 Distill Qwen 1.5B (Q4)",
+            libraryName = "DeepSeek-R1 • onnx-community",
+            subtitle = "Dedicated reasoning & math specialist distilled from DeepSeek-R1 for logic, problem solving & verified step-by-step analysis.",
+            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
+            downloadUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/onnx/model_q4.onnx",
+            fallbackUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/onnx/model_q4f16.onnx",
+            localFileName = "assistant_deepseek_r1_15b",
+            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
+            approxSizeMb = 1250,
+            license = "MIT",
+            repoUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX",
+            hfRepoId = "onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX",
+            assistantArch = LocalAssistantArchitecture.DEEPSEEK_R1_REASONER,
+            taskRole = LocalAssistantTaskRole.MATH_AND_LOGIC,
+            strengthsTag = "SPECIALIST • MATH & REASONING",
+            bundleFiles = listOf(
+                ModelBundleFile(
+                    relativePath = "config.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/config.json",
+                    minExpectedBytes = 128L,
+                ),
+                ModelBundleFile(
+                    relativePath = "tokenizer.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/tokenizer.json",
+                    minExpectedBytes = 100_000L,
+                ),
+                ModelBundleFile(
+                    relativePath = "model_q4.onnx",
+                    downloadUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/onnx/model_q4.onnx",
+                    fallbackUrl = "https://huggingface.co/onnx-community/DeepSeek-R1-Distill-Qwen-1.5B-ONNX/resolve/main/onnx/model_q4f16.onnx",
+                    minExpectedBytes = 50_000_000L,
+                ),
+            ),
+        ),
+        OpenSourceModelSpec(
+            id = ID_ASSISTANT_QWEN25_CODER_05B,
+            title = "Qwen2.5-Coder 0.5B Instruct (Q4)",
+            libraryName = "Alibaba Qwen2.5-Coder • onnx-community",
+            subtitle = "Purpose-trained code & structured extraction specialist for HTML/JS inspection, URL bypass parsing, regex & JSON workflows.",
+            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
+            downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/onnx/model_q4.onnx",
+            fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
+            localFileName = "assistant_qwen25_coder_05b",
+            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
+            approxSizeMb = 680,
+            license = "Apache-2.0",
+            repoUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct",
+            hfRepoId = "onnx-community/Qwen2.5-Coder-0.5B-Instruct",
+            assistantArch = LocalAssistantArchitecture.CAUSAL_LM_CHATML,
+            taskRole = LocalAssistantTaskRole.CODE_AND_LINKS,
+            strengthsTag = "SPECIALIST • CODE, HTML & LINKS",
+            bundleFiles = listOf(
+                ModelBundleFile(
+                    relativePath = "config.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/config.json",
+                    minExpectedBytes = 128L,
+                ),
+                ModelBundleFile(
+                    relativePath = "tokenizer.json",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/tokenizer.json",
+                    minExpectedBytes = 100_000L,
+                ),
+                ModelBundleFile(
+                    relativePath = "model_q4.onnx",
+                    downloadUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/onnx/model_q4.onnx",
+                    fallbackUrl = "https://huggingface.co/onnx-community/Qwen2.5-Coder-0.5B-Instruct/resolve/main/onnx/model_q4f16.onnx",
+                    minExpectedBytes = 10_000_000L,
+                ),
+            ),
+        ),
+        OpenSourceModelSpec(
+            id = ID_ASSISTANT_DISTILBART_SUMMARIZER,
+            title = "DistilBART-CNN 6-6 Summarizer (INT8)",
+            libraryName = "Meta BART Distilled • Xenova ONNX",
+            subtitle = "Dedicated 306M abstractive summarizer purpose-built for Universal Web Fetcher & long articles — zero prompt echo, fast & crisp.",
+            category = OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
+            downloadUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/onnx/encoder_model_quantized.onnx",
+            localFileName = "assistant_distilbart_cnn_6_6",
+            archiveType = ModelArchiveType.MULTI_FILE_BUNDLE,
+            approxSizeMb = 230,
+            license = "Apache-2.0",
+            repoUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6",
+            hfRepoId = "Xenova/distilbart-cnn-6-6",
+            assistantArch = LocalAssistantArchitecture.BART_SUMMARIZER,
+            taskRole = LocalAssistantTaskRole.WEB_SUMMARIZER,
+            strengthsTag = "SPECIALIST • WEB & ARTICLE DIGEST",
+            bundleFiles = listOf(
+                ModelBundleFile(
+                    relativePath = "config.json",
+                    downloadUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/config.json",
+                    minExpectedBytes = 128L,
+                ),
+                ModelBundleFile(
+                    relativePath = "tokenizer.json",
+                    downloadUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/tokenizer.json",
+                    minExpectedBytes = 100_000L,
+                ),
+                ModelBundleFile(
+                    relativePath = "encoder_model_quantized.onnx",
+                    downloadUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/onnx/encoder_model_quantized.onnx",
+                    fallbackUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/onnx/encoder_model_int8.onnx",
+                    minExpectedBytes = 5_000_000L,
+                ),
+                ModelBundleFile(
+                    relativePath = "decoder_model_quantized.onnx",
+                    downloadUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/onnx/decoder_model_quantized.onnx",
+                    fallbackUrl = "https://huggingface.co/Xenova/distilbart-cnn-6-6/resolve/main/onnx/decoder_model_int8.onnx",
+                    minExpectedBytes = 5_000_000L,
                 ),
             ),
         ),
@@ -392,6 +473,18 @@ object OpenSourceModelHub {
     }
 
     /**
+     * Reclaims disk space from deprecated tiny toy models (Flan-T5-Small, SmolLM2-135M/360M)
+     * that were retired in favor of Qwen2.5, DeepSeek-R1 & DistilBART specialists.
+     */
+    fun cleanupLegacyWeakModels(context: Context) {
+        val root = modelsRootDir(context)
+        LEGACY_WEAK_MODEL_DIRS.forEach { legacyDir ->
+            val f = File(root, legacyDir)
+            if (f.exists()) runCatching { f.deleteRecursively() }
+        }
+    }
+
+    /**
      * Streams an open-source model weight file, multi-file ONNX bundle, or .tar.bz2 pack
      * from public GitHub/HuggingFace repositories with atomic staging and self-healing HF discovery.
      */
@@ -425,7 +518,7 @@ object OpenSourceModelHub {
                     hfRepoId = spec.hfRepoId,
                     fileHint = bf.relativePath,
                 )
-                downloadSingleFileAtomic(
+                val usedUrl = downloadSingleFileAtomic(
                     candidateUrls = urls,
                     destination = outFile,
                     minBytes = bf.minExpectedBytes,
@@ -435,6 +528,26 @@ object OpenSourceModelHub {
                         onProgress((baseFrac + localFrac * sliceWeight).coerceIn(0.02f, 0.98f), note)
                     },
                 )
+                // If an ONNX graph uses external tensor weights (`<name>.onnx_data`), download it right beside it
+                if (bf.relativePath.endsWith(".onnx", ignoreCase = true) && !spec.hfRepoId.isNullOrBlank()) {
+                    val companion = discoverCompanionOnnxData(spec.hfRepoId, usedUrl)
+                    if (companion != null) {
+                        val (companionName, companionUrl) = companion
+                        val companionFile = File(target, companionName)
+                        if (!companionFile.isFile || companionFile.length() < 1024L) {
+                            downloadSingleFileAtomic(
+                                candidateUrls = listOf(companionUrl),
+                                destination = companionFile,
+                                minBytes = 1024L,
+                                label = "${spec.title} ($companionName)",
+                                approxMb = spec.approxSizeMb,
+                                onProgress = { localFrac, note ->
+                                    onProgress((baseFrac + localFrac * sliceWeight).coerceIn(0.05f, 0.98f), note)
+                                },
+                            )
+                        }
+                    }
+                }
             }
             onProgress(1f, "${spec.title} installed locally & ready to activate.")
             return@withContext target
@@ -490,12 +603,39 @@ object OpenSourceModelHub {
     }
 
     /**
+     * Checks HuggingFace's `/onnx` tree to detect whether a downloaded `.onnx` graph has an
+     * accompanying `<filename>.onnx_data` external weights shard.
+     */
+    private fun discoverCompanionOnnxData(repoId: String, downloadedOnnxUrl: String): Pair<String, String>? = runCatching {
+        val onnxFileName = downloadedOnnxUrl.substringAfterLast('/').substringBefore('?')
+        if (!onnxFileName.endsWith(".onnx", ignoreCase = true)) return@runCatching null
+        val expectedDataName = "${onnxFileName}_data"
+        val apiUrl = "https://huggingface.co/api/models/$repoId/tree/main/onnx"
+        val req = Request.Builder()
+            .url(apiUrl)
+            .header("User-Agent", "ClipperStudio/2.0 (Android)")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val arr = JsonAutoRepair.parseArraySafe(resp.body?.string().orEmpty()) ?: return@runCatching null
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i)?.optString("path", "").orEmpty()
+                if (p.endsWith("/$expectedDataName") || p == expectedDataName) {
+                    return@runCatching expectedDataName to "https://huggingface.co/$repoId/resolve/main/$p"
+                }
+            }
+            null
+        }
+    }.getOrNull()
+
+    /**
      * Queries public HuggingFace tree JSON (parsed via internal JsonAutoRepair) to auto-locate
-     * an `.onnx` or `tokenizer.json` file if upstream filenames shifted.
+     * an `.onnx`, `config.json`, or `tokenizer.json` file if upstream filenames shifted.
      */
     private fun discoverPublicHfFileUrl(repoId: String, fileHint: String): String? = runCatching {
         val isTokenizer = fileHint.contains("tokenizer", ignoreCase = true)
-        val treePath = if (isTokenizer) "" else "/onnx"
+        val isConfig = fileHint.equals("config.json", ignoreCase = true)
+        val treePath = if (isTokenizer || isConfig) "" else "/onnx"
         val apiUrl = "https://huggingface.co/api/models/$repoId/tree/main$treePath"
         val req = Request.Builder()
             .url(apiUrl)
@@ -513,6 +653,8 @@ object OpenSourceModelHub {
             }
             val chosen = if (isTokenizer) {
                 paths.firstOrNull { it.endsWith("tokenizer.json") }
+            } else if (isConfig) {
+                paths.firstOrNull { it == "config.json" || it.endsWith("/config.json") }
             } else if (fileHint.contains("encoder", ignoreCase = true)) {
                 paths.firstOrNull { it.contains("encoder") && it.endsWith(".onnx") && (it.contains("quantized") || it.contains("int8")) }
                     ?: paths.firstOrNull { it.contains("encoder") && it.endsWith(".onnx") }
@@ -520,7 +662,7 @@ object OpenSourceModelHub {
                 paths.firstOrNull { it.contains("decoder") && !it.contains("merged") && it.endsWith(".onnx") && (it.contains("quantized") || it.contains("int8")) }
                     ?: paths.firstOrNull { it.contains("decoder") && it.endsWith(".onnx") }
             } else {
-                paths.firstOrNull { it.endsWith("_quantized.onnx") || it.endsWith("_q4.onnx") || it.endsWith("_fp16weights.onnx") }
+                paths.firstOrNull { it.endsWith("_q4.onnx") || it.endsWith("_q4f16.onnx") || it.endsWith("_quantized.onnx") || it.endsWith("_fp16weights.onnx") }
                     ?: paths.firstOrNull { it.endsWith(".onnx") }
             }
             chosen?.let { "https://huggingface.co/$repoId/resolve/main/$it" }
@@ -534,7 +676,7 @@ object OpenSourceModelHub {
         label: String,
         approxMb: Int,
         onProgress: (Float, String) -> Unit,
-    ) {
+    ): String {
         destination.parentFile?.mkdirs()
         val tmpFile = File(destination.parentFile, "${destination.name}.part")
         var lastError: Exception? = null
@@ -594,7 +736,7 @@ object OpenSourceModelHub {
                     tmpFile.copyTo(destination, overwrite = true)
                     tmpFile.delete()
                 }
-                return
+                return url
             } catch (e: Exception) {
                 tmpFile.delete()
                 lastError = e

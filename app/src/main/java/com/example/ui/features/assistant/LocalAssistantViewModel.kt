@@ -179,12 +179,14 @@ class LocalAssistantViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun setAutomationToggles(
+        autoRouteByTask: Boolean = _uiState.value.hubState.autoRouteByTask,
         onDownload: Boolean = _uiState.value.hubState.autoTriggerOnDownload,
         onUnshorten: Boolean = _uiState.value.hubState.autoTriggerOnUnshorten,
         onWebCrawl: Boolean = _uiState.value.hubState.autoTriggerOnWebCrawl,
     ) {
         AssistantWorkflowHub.setAutomationToggles(
             context = getApplication(),
+            autoRouteByTask = autoRouteByTask,
             onDownload = onDownload,
             onUnshorten = onUnshorten,
             onWebCrawl = onWebCrawl,

@@ -20,6 +20,7 @@ import com.example.core.studio.ColorLutPreset
 import com.example.core.studio.ForensicTrackReport
 import com.example.core.studio.ProStudioEngine
 import com.example.core.studio.WatermarkConfig
+import com.example.core.studio.WatermarkMode
 import com.example.core.studio.WatermarkPosition
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -58,7 +59,7 @@ enum class StudioToolId(
     COLOR_GRADE("GPU Color Grader", "GLSL LUTs, exposure, contrast & vignette", "studio_tool_color"),
     MERGER("Video Merger", "Multi-clip sequence stitcher & reorder", "studio_tool_merger"),
     REFRAME("Aspect & Rotate", "9:16, 1:1, 4:5 crop/fit, rotate & flip", "studio_tool_reframe"),
-    WATERMARK("Brand Watermark", "Hardware-burned text badge overlay", "studio_tool_watermark"),
+    WATERMARK("Brand Watermark", "16 fonts, transparent/solid text & transparent logo overlay", "studio_tool_watermark"),
     AUDIO_DSP("Audio DSP Booster", "+18 dB gain, tanh soft limiter & fades", "studio_tool_audio_dsp"),
     FRAME_GRABBER("Frames & Contact Sheet", "Exact-ms PNG grab & 3×3/4×4 storyboard", "studio_tool_frames"),
     VIDEO_LOOPER("Seamless Looper", "2×–5× continuous loop clip repeater", "studio_tool_looper"),
@@ -105,6 +106,9 @@ data class StudioUiState(
     val flipVertical: Boolean = false,
     // 6. Watermark
     val watermarkConfig: WatermarkConfig = WatermarkConfig(),
+    val watermarkBaseFrame: Bitmap? = null,
+    val watermarkLogoPreview: Bitmap? = null,
+    val watermarkOverlayPreview: Bitmap? = null,
     // 7. Audio DSP
     val audioDspConfig: AudioDspConfig = AudioDspConfig(gainDb = 6f, softLimiter = true, fadeInMs = 500L, fadeOutMs = 500L),
     // 8. Frame Grabber & Contact Sheet
@@ -138,6 +142,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
     private var activeJob: Job? = null
     private var colorPreviewJob: Job? = null
     private var grabPreviewJob: Job? = null
+    private var watermarkPreviewJob: Job? = null
+    private var watermarkLogoJob: Job? = null
 
     fun openTool(tool: StudioToolId?) {
         _uiState.update {
@@ -196,6 +202,8 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
                         filmstripFrames = emptyList(),
                         baseColorFrame = null,
                         gradedPreviewFrame = null,
+                        watermarkBaseFrame = null,
+                        watermarkOverlayPreview = null,
                         grabbedFrame = null,
                         contactSheetPreview = null,
                         forensicReport = null,
@@ -244,6 +252,19 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
             StudioToolId.FRAME_GRABBER -> {
                 if (_uiState.value.grabbedFrame == null) {
                     refreshGrabbedFrame(_uiState.value.grabPositionMs, debounceMs = 0L)
+                }
+            }
+
+            StudioToolId.WATERMARK -> {
+                if (_uiState.value.watermarkBaseFrame == null) {
+                    viewModelScope.launch {
+                        val raw = ProStudioEngine.extractFrameAtMs(context, uri, video.durationMs / 3L) ?: return@launch
+                        val scaled = scaleDownForPreview(raw, 640)
+                        _uiState.update { it.copy(watermarkBaseFrame = scaled) }
+                        refreshWatermarkOverlayPreview(debounceMs = 0L)
+                    }
+                } else {
+                    refreshWatermarkOverlayPreview(debounceMs = 0L)
                 }
             }
 
@@ -414,14 +435,105 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
 
     // --- Tool 6: Brand Watermark ---
     fun updateWatermark(transform: (WatermarkConfig) -> WatermarkConfig) {
-        _uiState.update { it.copy(watermarkConfig = transform(it.watermarkConfig)) }
+        val prev = _uiState.value.watermarkConfig
+        val next = transform(prev)
+        _uiState.update { it.copy(watermarkConfig = next) }
+        val logoProcessingChanged = prev.logoUriString != next.logoUriString ||
+            prev.logoAutoTransparentBg != next.logoAutoTransparentBg ||
+            prev.logoMonochromeWhite != next.logoMonochromeWhite ||
+            prev.logoShape != next.logoShape
+        if (logoProcessingChanged) {
+            reloadWatermarkLogoBitmap(next)
+        } else {
+            refreshWatermarkOverlayPreview(debounceMs = 35L)
+        }
+    }
+
+    fun setWatermarkLogoUri(uri: Uri?) {
+        if (uri == null) {
+            clearWatermarkLogo()
+            return
+        }
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: Exception) {
+            // Photo Picker URIs work cleanly for current session even if non-persistable
+        }
+        updateWatermark { cfg ->
+            val nextMode = if (cfg.mode == WatermarkMode.TEXT_ONLY) WatermarkMode.LOGO_AND_TEXT else cfg.mode
+            cfg.copy(logoUriString = uri.toString(), mode = nextMode)
+        }
+    }
+
+    fun clearWatermarkLogo() {
+        watermarkLogoJob?.cancel()
+        _uiState.update { state ->
+            val nextMode = if (state.watermarkConfig.mode == WatermarkMode.LOGO_ONLY) {
+                WatermarkMode.TEXT_ONLY
+            } else {
+                state.watermarkConfig.mode
+            }
+            state.copy(
+                watermarkConfig = state.watermarkConfig.copy(logoUriString = null, mode = nextMode),
+                watermarkLogoPreview = null,
+            )
+        }
+        refreshWatermarkOverlayPreview(debounceMs = 0L)
+    }
+
+    private fun reloadWatermarkLogoBitmap(config: WatermarkConfig) {
+        watermarkLogoJob?.cancel()
+        val uriStr = config.logoUriString
+        if (uriStr.isNullOrBlank()) {
+            _uiState.update { it.copy(watermarkLogoPreview = null) }
+            refreshWatermarkOverlayPreview(debounceMs = 0L)
+            return
+        }
+        watermarkLogoJob = viewModelScope.launch {
+            val bmp = ProStudioEngine.loadPreparedLogoBitmap(
+                context = getApplication(),
+                logoUri = Uri.parse(uriStr),
+                config = config,
+                maxDimensionPx = 420,
+            )
+            _uiState.update { it.copy(watermarkLogoPreview = bmp) }
+            refreshWatermarkOverlayPreview(debounceMs = 0L)
+        }
+    }
+
+    private fun refreshWatermarkOverlayPreview(debounceMs: Long) {
+        watermarkPreviewJob?.cancel()
+        watermarkPreviewJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val state = _uiState.value
+            val frame = state.watermarkBaseFrame
+            val previewW = frame?.width ?: state.selectedVideo?.width?.takeIf { it > 0 }?.coerceAtMost(640) ?: 540
+            val previewH = frame?.height ?: state.selectedVideo?.height?.takeIf { it > 0 }?.coerceAtMost(640) ?: 540
+            val overlay = withContext(Dispatchers.Default) {
+                ProStudioEngine.renderWatermarkBitmap(
+                    width = previewW,
+                    height = previewH,
+                    config = state.watermarkConfig,
+                    context = getApplication(),
+                    logoBitmap = state.watermarkLogoPreview,
+                )
+            }
+            _uiState.update { it.copy(watermarkOverlayPreview = overlay) }
+        }
     }
 
     fun exportWatermarkedVideo() {
         val state = _uiState.value
         val video = state.selectedVideo ?: return
         val uri = video.localUri ?: return
-        runExport("Burning watermark overlay...", "watermarked") { outFile, onProg ->
+        if (state.watermarkConfig.mode == WatermarkMode.LOGO_ONLY && state.watermarkConfig.logoUriString.isNullOrBlank()) {
+            _uiState.update { it.copy(errorMessage = "Select a logo image first or switch to Text Only mode.") }
+            return
+        }
+        runExport("Burning studio watermark overlay...", "watermarked") { outFile, onProg ->
             ProStudioEngine.burnWatermarkIntoVideo(
                 getApplication(),
                 uri,

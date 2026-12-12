@@ -1337,7 +1337,7 @@ class ExampleRobolectricTest {
         val res = kotlinx.coroutines.runBlocking {
             com.example.core.assistant.AssistantWorkflowHub.activateModel(
                 ctx,
-                com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_FLAN_T5_SMALL,
+                com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_QWEN25_05B,
             )
         }
         org.junit.Assert.assertTrue("Activating undownloaded model must fail", res.isFailure)
@@ -1422,7 +1422,110 @@ class ExampleRobolectricTest {
 
         com.example.core.media.BackgroundDownloadCoordinator.resetForTests(ctx)
     }
+
+    @Test
+    fun watermarkProStudio_supportsAllFontsStylesAndTransparentLogoKnockout() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        // 16 bundled fonts & 8 transparent/non-transparent styles & 9 positions
+        org.junit.Assert.assertTrue(com.example.core.studio.WatermarkFont.entries.size >= 16)
+        assertEquals(8, com.example.core.studio.WatermarkStyle.entries.size)
+        assertEquals(9, com.example.core.studio.WatermarkPosition.entries.size)
+
+        // Create a synthetic 32x32 opaque logo with pure white border and red center square
+        val rawLogo = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888)
+        rawLogo.eraseColor(android.graphics.Color.WHITE)
+        for (y in 10..21) {
+            for (x in 10..21) {
+                rawLogo.setPixel(x, y, android.graphics.Color.RED)
+            }
+        }
+
+        // Corner-seeded auto background knock-out turns white corners transparent while keeping center red
+        val transparentLogo = com.example.core.studio.ProStudioEngine.processLogoTransparencyAndShape(
+            source = rawLogo,
+            autoTransparentBg = true,
+            monochromeWhite = false,
+            shape = com.example.core.studio.WatermarkLogoShape.ORIGINAL,
+        )
+        assertEquals(0, android.graphics.Color.alpha(transparentLogo.getPixel(0, 0)))
+        assertEquals(0, android.graphics.Color.alpha(transparentLogo.getPixel(31, 31)))
+        assertEquals(255, android.graphics.Color.alpha(transparentLogo.getPixel(16, 16)))
+
+        // Render every style cleanly with Logo + Text and custom bundled fonts
+        for (style in com.example.core.studio.WatermarkStyle.entries) {
+            val bmp = com.example.core.studio.ProStudioEngine.renderWatermarkBitmap(
+                width = 320,
+                height = 180,
+                config = com.example.core.studio.WatermarkConfig(
+                    text = "@ClipperStudio",
+                    mode = com.example.core.studio.WatermarkMode.LOGO_AND_TEXT,
+                    style = style,
+                    font = com.example.core.studio.WatermarkFont.CINZEL,
+                    position = com.example.core.studio.WatermarkPosition.BOTTOM_RIGHT,
+                    opacity = 0.85f,
+                    rotationDegrees = if (style == com.example.core.studio.WatermarkStyle.DIAGONAL_TILED) -25f else 0f,
+                ),
+                context = ctx,
+                logoBitmap = transparentLogo,
+            )
+            assertEquals(320, bmp.width)
+            assertEquals(180, bmp.height)
+            bmp.recycle()
+        }
+        rawLogo.recycle()
+        transparentLogo.recycle()
+    }
+
+    @Test
+    fun localAssistantSpecialists_removeWeakModelsAndEnforceAntiLoopAndExactMath() {
+        val assistantModels = com.example.core.models.OpenSourceModelHub.getSpecsByCategory(
+            com.example.core.models.OpenSourceModelCategory.LOCAL_AI_ASSISTANT,
+        )
+        assertEquals(5, assistantModels.size)
+        val ids = assistantModels.map { it.id }.toSet()
+        org.junit.Assert.assertFalse(ids.any { it.contains("flan_t5") || it.contains("smollm2") })
+        org.junit.Assert.assertTrue(com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_QWEN25_05B in ids)
+        org.junit.Assert.assertTrue(com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_QWEN25_15B in ids)
+        org.junit.Assert.assertTrue(com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_DEEPSEEK_R1_15B in ids)
+        org.junit.Assert.assertTrue(com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_QWEN25_CODER_05B in ids)
+        org.junit.Assert.assertTrue(com.example.core.models.OpenSourceModelHub.ID_ASSISTANT_DISTILBART_SUMMARIZER in ids)
+
+        // Exact BigDecimal math verifier solves the exact prompt that broke Flan-T5
+        val math = com.example.core.assistant.LocalMathVerifier.evaluateFromPrompt("what is 9999+7766775")
+        org.junit.Assert.assertNotNull(math)
+        assertEquals("7776774", math!!.exactResult)
+
+        // Hard No-Repeat 3-Gram blocker stops infinite loops like "Global Voices: # Global Voices: #"
+        val blocked = com.example.core.assistant.OnnxLocalModelRuntime.computeNoRepeatNgramBlockedTokens(
+            history = listOf(10L, 20L, 30L, 40L, 10L, 20L),
+            ngramSize = 3,
+        )
+        org.junit.Assert.assertTrue(30 in blocked)
+        org.junit.Assert.assertFalse(40 in blocked)
+
+        // DeepSeek R1 output formatter extracts clean final answer after </think>
+        assertEquals(
+            "7776774",
+            com.example.core.assistant.OnnxLocalModelRuntime.formatDeepSeekOutput("<think>9999 + 7766775 = 7776774</think>\n7776774"),
+        )
+
+        // Web boilerplate cleaner removes nav noise & duplicate headers
+        val cleaned = com.example.core.assistant.AssistantWorkflowHub.cleanWebContentForInference(
+            """
+            # Global Voices
+            Skip to content
+            Menu
+            # Global Voices
+            Global Voices reports independent citizen media stories from over 160 countries worldwide.
+            Global Voices reports independent citizen media stories from over 160 countries worldwide.
+            """.trimIndent()
+        )
+        org.junit.Assert.assertTrue(cleaned.contains("independent citizen media stories"))
+        org.junit.Assert.assertFalse(cleaned.contains("Skip to content"))
+    }
 }
+
 
 
 
