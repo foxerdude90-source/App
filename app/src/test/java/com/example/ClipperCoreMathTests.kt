@@ -1727,10 +1727,10 @@ class ClipperCoreMathTests {
         assertTrue(com.example.core.i18n.AppLanguageCatalog.filterLanguages("中文").size >= 2)
 
         // Verify system locale auto-detection & RTL metadata
-        assertEquals("hi", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("hi", "IN")).tag)
-        assertEquals("zh-TW", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("zh", "TW")).tag)
-        assertEquals("zh-CN", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("zh", "CN")).tag)
-        assertEquals("pl", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale("pl", "PL")).tag)
+        assertEquals("hi", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale.Builder().setLanguage("hi").setRegion("IN").build()).tag)
+        assertEquals("zh-TW", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale.Builder().setLanguage("zh").setRegion("TW").build()).tag)
+        assertEquals("zh-CN", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale.Builder().setLanguage("zh").setRegion("CN").build()).tag)
+        assertEquals("pl", com.example.core.i18n.AppLanguageCatalog.detectBestSystemLanguage(java.util.Locale.Builder().setLanguage("pl").setRegion("PL").build()).tag)
         assertTrue(com.example.core.i18n.AppLanguageCatalog.findByTag("ar").isRtl)
         assertTrue(com.example.core.i18n.AppLanguageCatalog.findByTag("ur").isRtl)
         assertFalse(com.example.core.i18n.AppLanguageCatalog.findByTag("pl").isRtl)

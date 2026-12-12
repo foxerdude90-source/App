@@ -784,11 +784,14 @@ class ExampleRobolectricTest {
 
         composeTestRule.onNodeWithTag("local_assistant_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("local_assistant_lazy_column")
-            .performScrollToNode(hasTestTag("assistant_download_assistant_flan_t5_small_onnx"))
-        composeTestRule.onNodeWithTag("assistant_download_assistant_flan_t5_small_onnx").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("assistant_download_assistant_qwen25_05b_onnx"))
+        composeTestRule.onNodeWithTag("assistant_download_assistant_qwen25_05b_onnx").assertIsDisplayed()
         composeTestRule.onNodeWithTag("local_assistant_lazy_column")
-            .performScrollToNode(hasTestTag("assistant_download_assistant_smollm2_135m_onnx"))
-        composeTestRule.onNodeWithTag("assistant_download_assistant_smollm2_135m_onnx").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("assistant_download_assistant_deepseek_r1_15b_onnx"))
+        composeTestRule.onNodeWithTag("assistant_download_assistant_deepseek_r1_15b_onnx").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("local_assistant_lazy_column")
+            .performScrollToNode(hasTestTag("assistant_download_assistant_distilbart_cnn_onnx"))
+        composeTestRule.onNodeWithTag("assistant_download_assistant_distilbart_cnn_onnx").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("studio_back_button").performClick()
         composeTestRule.waitForIdle()
@@ -1236,7 +1239,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun openSourceModelHub_fixesDemucs401UrlAndExposesFourRealLocalOnnxAssistantModels() {
+    fun openSourceModelHub_fixesDemucs401UrlAndExposesFiveStrongLocalOnnxAssistantModels() {
         val demucs = com.example.core.models.OpenSourceModelHub.getSpec(com.example.core.models.OpenSourceModelHub.ID_DEMUCS_HT)
         assertNotNull(demucs)
         org.junit.Assert.assertFalse(
@@ -1251,12 +1254,20 @@ class ExampleRobolectricTest {
         val assistantModels = com.example.core.models.OpenSourceModelHub.catalog.filter {
             it.category == com.example.core.models.OpenSourceModelCategory.LOCAL_AI_ASSISTANT
         }
-        assertEquals(4, assistantModels.size)
+        assertEquals(5, assistantModels.size)
         assistantModels.forEach { spec ->
             assertEquals(com.example.core.models.ModelArchiveType.MULTI_FILE_BUNDLE, spec.archiveType)
+            org.junit.Assert.assertNotEquals(
+                com.example.core.models.LocalAssistantTaskRole.NONE,
+                spec.taskRole,
+            )
             org.junit.Assert.assertTrue(
                 "${spec.id} must include tokenizer.json",
                 spec.bundleFiles.any { it.relativePath == "tokenizer.json" },
+            )
+            org.junit.Assert.assertTrue(
+                "${spec.id} must include config.json",
+                spec.bundleFiles.any { it.relativePath == "config.json" },
             )
             org.junit.Assert.assertTrue(
                 "${spec.id} must include real .onnx weight file",

@@ -80,9 +80,9 @@ class ProLabSuiteUnitTests {
             documents = listOf(doc),
             notes = emptyList(),
         )
-        assertNotNull(proposal.proposedAction)
-        assertEquals(AssistantActionType.CREATE_NOTE, proposal.proposedAction!!.type)
-        assertTrue("Finance" in proposal.proposedAction!!.payloadTags)
+        val proposedAction = requireNotNull(proposal.proposedAction)
+        assertEquals(AssistantActionType.CREATE_NOTE, proposedAction.type)
+        assertTrue("Finance" in proposedAction.payloadTags)
 
         // SSRF / Cloud-leak guard for local LLM endpoint
         assertTrue(LocalAssistantEngine.isAllowedLocalEndpoint("http://127.0.0.1:11434"))
