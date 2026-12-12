@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.process.CommandLineArgumentProvider
 
 plugins {
   alias(libs.plugins.android.application)
@@ -86,6 +87,35 @@ secrets {
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
+// Pre-fetch Robolectric's pre-instrumented Android 15 (API 35) framework JAR via Gradle's
+// resilient dependency resolver & cache so CI never fails inside Robolectric's runtime
+// MavenArtifactFetcher (HttpURLConnection).
+val robolectricSdkJars by configurations.creating {
+  isCanBeConsumed = false
+  isCanBeResolved = true
+  isTransitive = false
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
+
+val syncRobolectricSdkJars by tasks.registering(Sync::class) {
+  from(robolectricSdkJars)
+  into(robolectricDepsDir)
+}
+
+tasks.withType<Test>().configureEach {
+  dependsOn(syncRobolectricSdkJars)
+  val depsDirProvider = robolectricDepsDir
+  jvmArgumentProviders.add(
+    CommandLineArgumentProvider {
+      listOf(
+        "-Drobolectric.offline=true",
+        "-Drobolectric.dependency.dir=${depsDirProvider.get().asFile.absolutePath}",
+      )
+    }
+  )
+}
+
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
 dependencies {
@@ -159,6 +189,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-13954326-i7")
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
