@@ -6,12 +6,10 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.media.DirectMediaFetcher
-import com.example.core.media.EngineUpdateResult
 import com.example.core.media.MediaStoreSaver
 import com.example.core.media.ProbedMediaInfo
 import com.example.core.media.SaveCategory
 import com.example.core.media.SavedMediaResult
-import com.example.core.media.YoutubeDlMediaEngine
 import com.example.core.studio.AspectRatioPreset
 import com.example.core.studio.AudioDspConfig
 import com.example.core.studio.ColorGradeParams
@@ -69,6 +67,7 @@ enum class StudioToolId(
     VIDEO_BG_REMOVER("Video BG Remover (BEN3)", "BEN3/MODNet ONNX temporal video matting, green screen & custom backdrops", "studio_tool_video_bg_remover"),
     AUDIO_STEM_DENOISE("Demucs & DeepFilterNet", "4-stem audio separation (Vocals/Drums/Bass/Other) & real-time voice denoiser", "studio_tool_audio_stem_denoise"),
     SCANNER_STUDIO("QR & Barcode Scanner Studio", "Convert any link, text, Wi-Fi, contact or code into real scannable QR/Barcodes + live camera scanner", "studio_tool_scanner_studio"),
+    WATERMARK_REMOVER("Watermark Remover", "Remove Gemini, Google Flow, Veo, Sora & any video/image watermark at 100% original quality", "studio_tool_watermark_remover"),
 }
 
 data class StudioUiState(
@@ -128,9 +127,6 @@ data class StudioUiState(
     val progressLabel: String = "",
     val errorMessage: String? = null,
     val savedResult: SavedMediaResult? = null,
-    // Media Engine Updater (yt-dlp Nightly)
-    val isUpdatingEngine: Boolean = false,
-    val engineUpdateResult: EngineUpdateResult? = null,
 )
 
 class StudioViewModel(application: Application) : AndroidViewModel(application) {
@@ -156,25 +152,6 @@ class StudioViewModel(application: Application) : AndroidViewModel(application) 
         val video = _uiState.value.selectedVideo
         if (tool != null && video != null) {
             prepareToolDataForVideo(tool, video)
-        }
-    }
-
-    fun updateDownloadEngine() {
-        if (_uiState.value.isUpdatingEngine) return
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isUpdatingEngine = true,
-                    engineUpdateResult = null,
-                )
-            }
-            val result = YoutubeDlMediaEngine.updateYtDlpEngine(getApplication())
-            _uiState.update {
-                it.copy(
-                    isUpdatingEngine = false,
-                    engineUpdateResult = result,
-                )
-            }
         }
     }
 

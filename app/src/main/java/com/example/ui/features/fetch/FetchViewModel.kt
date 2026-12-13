@@ -14,6 +14,8 @@ import com.example.core.media.BatchQueueHelper
 import com.example.core.media.BatchQueueItem
 import com.example.core.media.CookieSessionManager
 import com.example.core.media.DirectMediaFetcher
+import com.example.core.media.EngineUpdateOutcome
+import com.example.core.media.EngineUpdateResult
 import com.example.core.media.FetchWorkspaceMode
 import com.example.core.media.FetchedMediaMetadata
 import com.example.core.media.MediaQualityOption
@@ -89,12 +91,27 @@ data class FetchUiState(
     val isBackgroundServiceActive: Boolean = false,
     val showSmartLinkAdBreak: Boolean = false,
     val totalCompletedDownloads: Int = 0,
+    // yt-dlp Nightly Engine Updater (top of Downloader page with update recommendation)
+    val isUpdatingEngine: Boolean = false,
+    val engineUpdateResult: EngineUpdateResult? = null,
+    val engineLastUpdatedAtMs: Long = 0L,
+    val isEngineUpdateRecommended: Boolean = true,
 )
 
 class FetchViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val enginePrefs = application.getSharedPreferences("clipper_ytdlp_engine_prefs", Context.MODE_PRIVATE)
+
     private val _uiState = MutableStateFlow(
-        FetchUiState(hasSavedCookies = CookieSessionManager.hasSavedCookies(application)),
+        run {
+            val lastUpdated = enginePrefs.getLong(KEY_YTDLP_LAST_UPDATED_MS, 0L)
+            val staleOrNever = lastUpdated <= 0L || (System.currentTimeMillis() - lastUpdated) >= YTDLP_RECOMMEND_STALE_MS
+            FetchUiState(
+                hasSavedCookies = CookieSessionManager.hasSavedCookies(application),
+                engineLastUpdatedAtMs = lastUpdated,
+                isEngineUpdateRecommended = staleOrNever,
+            )
+        },
     )
     val uiState: StateFlow<FetchUiState> = _uiState.asStateFlow()
 
@@ -894,10 +911,42 @@ class FetchViewModel(application: Application) : AndroidViewModel(application) {
         BackgroundDownloadCoordinator.stopBatchQueue(getApplication())
     }
 
+    fun updateYtDlpEngine() {
+        if (_uiState.value.isUpdatingEngine) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isUpdatingEngine = true,
+                    engineUpdateResult = null,
+                )
+            }
+            val result = YoutubeDlMediaEngine.updateYtDlpEngine(getApplication())
+            val nowMs = System.currentTimeMillis()
+            val succeeded = result.outcome == EngineUpdateOutcome.DONE ||
+                result.outcome == EngineUpdateOutcome.ALREADY_UP_TO_DATE
+            if (succeeded) {
+                enginePrefs.edit().putLong(KEY_YTDLP_LAST_UPDATED_MS, nowMs).apply()
+            }
+            _uiState.update { current ->
+                current.copy(
+                    isUpdatingEngine = false,
+                    engineUpdateResult = result,
+                    engineLastUpdatedAtMs = if (succeeded) nowMs else current.engineLastUpdatedAtMs,
+                    isEngineUpdateRecommended = !succeeded,
+                )
+            }
+        }
+    }
+
     override fun onCleared() {
         activeInfoProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         activeSongScanProcessId?.let { YoutubeDlMediaEngine.cancelDownload(it) }
         stopInlineSongPreview()
         super.onCleared()
+    }
+
+    companion object {
+        private const val KEY_YTDLP_LAST_UPDATED_MS = "ytdlp_last_updated_ms"
+        private const val YTDLP_RECOMMEND_STALE_MS = 7L * 24L * 60L * 60L * 1000L
     }
 }

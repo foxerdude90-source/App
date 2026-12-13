@@ -92,10 +92,11 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("voice_cat_all").assertIsDisplayed()
 
-        // Switch to Pro Media Lab workspace
+        // Switch to Pro Media Lab workspace (yt-dlp updater moved to Downloader top; Watermark Remover is featured here)
         composeTestRule.onNodeWithTag("nav_tab_studio").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pro_lab_update_engine_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_open_watermark_remover_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pro_lab_update_engine_button").assertDoesNotExist()
     }
 
     @Test
@@ -409,7 +410,7 @@ class ExampleRobolectricTest {
         // Exit full-screen Maps back to Pro Lab hub
         composeTestRule.onNodeWithTag("maps_exit_fullscreen_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pro_lab_update_engine_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("studio_open_watermark_remover_button").assertIsDisplayed()
     }
 
     @Test
@@ -1534,6 +1535,138 @@ class ExampleRobolectricTest {
         )
         org.junit.Assert.assertTrue(cleaned.contains("independent citizen media stories"))
         org.junit.Assert.assertFalse(cleaned.contains("Skip to content"))
+    }
+
+    @Test
+    fun downloaderTopYtDlpUpdater_displaysRecommendationAndNotInProLab_andWatermarkRemoverLaunches() {
+        composeTestRule.setContent {
+            ClipperTheme {
+                ClipperApp()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. yt-dlp Update card with Recommendation badge is displayed at the top of Downloader
+        composeTestRule.onNodeWithTag("fetch_ytdlp_updater_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fetch_ytdlp_recommendation_badge").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fetch_update_engine_button").assertIsDisplayed()
+
+        // 2. Quick-launch Watermark Remover directly from Downloader opens full Watermark Remover workspace
+        composeTestRule.onNodeWithTag("fetch_open_watermark_remover_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("watermark_remover_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wm_remover_pick_video_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wm_remover_pick_image_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("watermark_remover_lazy_column")
+            .performScrollToNode(hasTestTag("wm_preset_gemini_sparkle"))
+        composeTestRule.onNodeWithTag("wm_preset_gemini_sparkle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("wm_preset_google_flow_veo").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("watermark_remover_lazy_column")
+            .performScrollToNode(hasTestTag("wm_remover_export_button"))
+        composeTestRule.onNodeWithTag("wm_remover_export_button").assertIsDisplayed()
+
+        // Back returns to Pro Lab hub where yt-dlp updater is NOT shown
+        composeTestRule.onNodeWithTag("studio_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("pro_lab_update_engine_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("studio_open_watermark_remover_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun watermarkRemoverEngine_erasesCornerWatermarkBitExactOutsideMaskAndPreservesBitrate() {
+        // 1. Create a 200x200 clean sky-blue image with a bright white AI watermark in the bottom-right corner
+        val w = 200
+        val h = 200
+        val src = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val bgColor = android.graphics.Color.rgb(34, 110, 185)
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                src.setPixel(x, y, bgColor)
+            }
+        }
+        // Stamp bright white watermark in [165..195, 165..195]
+        for (y in 168 until 192) {
+            for (x in 168 until 192) {
+                src.setPixel(x, y, android.graphics.Color.WHITE)
+            }
+        }
+
+        val region = com.example.core.watermark.WatermarkRegion(
+            left = 0.80f,
+            top = 0.80f,
+            right = 0.99f,
+            bottom = 0.99f,
+            label = "Gemini Corner",
+        )
+        val cleaned = com.example.core.watermark.WatermarkRemoverEngine.removeWatermarkFromBitmap(
+            source = src,
+            regions = listOf(region),
+            mode = com.example.core.watermark.WatermarkRemovalMode.SMART_INPAINT,
+            featherStrength = 0.01f,
+        )
+
+        // Exact 1:1 resolution preserved
+        assertEquals(w, cleaned.width)
+        assertEquals(h, cleaned.height)
+
+        // Every pixel strictly outside mask must be 100% bit-for-bit identical
+        assertEquals(bgColor, cleaned.getPixel(10, 10))
+        assertEquals(bgColor, cleaned.getPixel(100, 100))
+        assertEquals(bgColor, cleaned.getPixel(150, 150))
+
+        // Inside the erased watermark center (180, 180), bright white (255,255,255) must be cleanly restored back to bgColor
+        val centerPixel = cleaned.getPixel(180, 180)
+        org.junit.Assert.assertTrue(
+            "Expected R near 34 after watermark removal, got ${android.graphics.Color.red(centerPixel)}",
+            kotlin.math.abs(android.graphics.Color.red(centerPixel) - 34) <= 12,
+        )
+        org.junit.Assert.assertTrue(
+            "Expected G near 110 after watermark removal, got ${android.graphics.Color.green(centerPixel)}",
+            kotlin.math.abs(android.graphics.Color.green(centerPixel) - 110) <= 12,
+        )
+        org.junit.Assert.assertTrue(
+            "Expected B near 185 after watermark removal, got ${android.graphics.Color.blue(centerPixel)}",
+            kotlin.math.abs(android.graphics.Color.blue(centerPixel) - 185) <= 12,
+        )
+
+        // 2. Semi-transparent de-blend mode recovers translucent white overlay cleanly
+        val semiCleaned = com.example.core.watermark.WatermarkRemoverEngine.removeWatermarkFromBitmap(
+            source = src,
+            regions = listOf(region),
+            mode = com.example.core.watermark.WatermarkRemovalMode.SEMI_TRANSPARENT,
+        )
+        val semiCenter = semiCleaned.getPixel(180, 180)
+        org.junit.Assert.assertTrue(kotlin.math.abs(android.graphics.Color.red(semiCenter) - 34) <= 18)
+
+        // 3. Auto-detector locates the bottom-right watermark region
+        val detected = com.example.core.watermark.WatermarkRemoverEngine.detectWatermarkRegions(listOf(src))
+        org.junit.Assert.assertTrue(detected.isNotEmpty())
+        org.junit.Assert.assertTrue(
+            "Auto-detect should pick bottom-right corner region, got ${detected.first()}",
+            detected.first().right > 0.85f && detected.first().bottom > 0.85f,
+        )
+
+        // 4. Lossless bitrate target preserves >= 1.25x source bitrate & 1080p/4K quality floors
+        val target1080 = com.example.core.watermark.WatermarkRemoverEngine.computeLosslessTargetBitrate(
+            width = 1920,
+            height = 1080,
+            sourceBitrateBps = 16_000_000,
+            frameRate = 30,
+        )
+        org.junit.Assert.assertTrue(target1080 >= 20_000_000)
+
+        val target4k = com.example.core.watermark.WatermarkRemoverEngine.computeLosslessTargetBitrate(
+            width = 3840,
+            height = 2160,
+            sourceBitrateBps = 25_000_000,
+            frameRate = 60,
+        )
+        org.junit.Assert.assertTrue(target4k >= 38_000_000)
+
+        src.recycle()
+        cleaned.recycle()
+        semiCleaned.recycle()
     }
 }
 

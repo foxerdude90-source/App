@@ -107,6 +107,7 @@ import com.example.ui.features.voice.VoiceScreen
 import com.example.ui.features.voice.VoiceViewModel
 import com.example.ui.features.webfetch.WebFetcherViewModel
 import com.example.ui.features.scanner.ScannerStudioViewModel
+import com.example.ui.features.watermark.WatermarkRemoverViewModel
 import com.example.ui.theme.ClipperIndigo
 import com.example.ui.theme.ClipperIndigoSoft
 import com.example.ui.theme.InkObsidian
@@ -196,6 +197,7 @@ fun ClipperApp(
     videoBgRemoverViewModel: VideoBgRemoverViewModel = viewModel(),
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel = viewModel(),
     scannerStudioViewModel: ScannerStudioViewModel = viewModel(),
+    watermarkRemoverViewModel: WatermarkRemoverViewModel = viewModel(),
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -264,6 +266,7 @@ fun ClipperApp(
                             videoBgRemoverViewModel = videoBgRemoverViewModel,
                             audioStemDenoiseViewModel = audioStemDenoiseViewModel,
                             scannerStudioViewModel = scannerStudioViewModel,
+                            watermarkRemoverViewModel = watermarkRemoverViewModel,
                             incomingDeepLink = incomingDeepLink,
                             onDeepLinkConsumed = onDeepLinkConsumed,
                         )
@@ -303,6 +306,7 @@ private fun ClipperMainWorkspace(
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
     scannerStudioViewModel: ScannerStudioViewModel,
+    watermarkRemoverViewModel: WatermarkRemoverViewModel,
     incomingDeepLink: AppLinkPayload? = null,
     onDeepLinkConsumed: () -> Unit = {},
 ) {
@@ -421,6 +425,7 @@ private fun ClipperMainWorkspace(
                         videoBgRemoverViewModel = videoBgRemoverViewModel,
                         audioStemDenoiseViewModel = audioStemDenoiseViewModel,
                         scannerStudioViewModel = scannerStudioViewModel,
+                        watermarkRemoverViewModel = watermarkRemoverViewModel,
                         onOpenSongLabWithUrl = { url ->
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -434,6 +439,10 @@ private fun ClipperMainWorkspace(
                         onOpenLocalAssistant = {
                             activeTab = ClipperTab.STUDIO
                             studioViewModel.openTool(StudioToolId.LOCAL_ASSISTANT)
+                        },
+                        onOpenWatermarkRemover = {
+                            activeTab = ClipperTab.STUDIO
+                            studioViewModel.openTool(StudioToolId.WATERMARK_REMOVER)
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -522,6 +531,7 @@ private fun ClipperMainWorkspace(
                     videoBgRemoverViewModel = videoBgRemoverViewModel,
                     audioStemDenoiseViewModel = audioStemDenoiseViewModel,
                     scannerStudioViewModel = scannerStudioViewModel,
+                    watermarkRemoverViewModel = watermarkRemoverViewModel,
                     onOpenSongLabWithUrl = { url ->
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.MUSIC_DETECTOR)
@@ -535,6 +545,10 @@ private fun ClipperMainWorkspace(
                     onOpenLocalAssistant = {
                         activeTab = ClipperTab.STUDIO
                         studioViewModel.openTool(StudioToolId.LOCAL_ASSISTANT)
+                    },
+                    onOpenWatermarkRemover = {
+                        activeTab = ClipperTab.STUDIO
+                        studioViewModel.openTool(StudioToolId.WATERMARK_REMOVER)
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -571,9 +585,11 @@ private fun ClipperTabContent(
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
     scannerStudioViewModel: ScannerStudioViewModel,
+    watermarkRemoverViewModel: WatermarkRemoverViewModel,
     onOpenSongLabWithUrl: (String) -> Unit,
     onSendUrlToDownloader: (String) -> Unit,
     onOpenLocalAssistant: () -> Unit,
+    onOpenWatermarkRemover: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var cutoutVideoMode by rememberSaveable { mutableStateOf(false) }
@@ -592,6 +608,7 @@ private fun ClipperTabContent(
                 viewModel = fetchViewModel,
                 onOpenInSongDetector = onOpenSongLabWithUrl,
                 onOpenLocalAssistant = onOpenLocalAssistant,
+                onOpenWatermarkRemover = onOpenWatermarkRemover,
                 modifier = Modifier.fillMaxSize(),
             )
             ClipperTab.UPSCALE -> UpscaleScreen(viewModel = upscaleViewModel, modifier = Modifier.fillMaxSize())
@@ -678,6 +695,7 @@ private fun ClipperTabContent(
                 videoBgRemoverViewModel = videoBgRemoverViewModel,
                 audioStemDenoiseViewModel = audioStemDenoiseViewModel,
                 scannerStudioViewModel = scannerStudioViewModel,
+                watermarkRemoverViewModel = watermarkRemoverViewModel,
                 onSendUrlToDownloader = onSendUrlToDownloader,
                 modifier = Modifier.fillMaxSize(),
             )

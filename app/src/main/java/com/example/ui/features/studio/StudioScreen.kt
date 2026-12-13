@@ -91,8 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.core.i18n.tr
-import com.example.core.media.EngineUpdateOutcome
-import com.example.core.media.EngineUpdateResult
 import com.example.core.media.MediaStoreSaver
 import com.example.ui.components.AdaptiveBannerAdSlot
 import com.example.ui.components.SectionHeader
@@ -134,6 +132,8 @@ import com.example.ui.features.webfetch.WebFetcherScreen
 import com.example.ui.features.webfetch.WebFetcherViewModel
 import com.example.ui.features.scanner.ScannerStudioScreen
 import com.example.ui.features.scanner.ScannerStudioViewModel
+import com.example.ui.features.watermark.WatermarkRemoverScreen
+import com.example.ui.features.watermark.WatermarkRemoverViewModel
 import com.example.ui.theme.ClipperAmber
 import com.example.ui.theme.ClipperAmberSoft
 import com.example.ui.theme.ClipperCyan
@@ -174,6 +174,7 @@ fun StudioScreen(
     videoBgRemoverViewModel: VideoBgRemoverViewModel,
     audioStemDenoiseViewModel: AudioStemDenoiseViewModel,
     scannerStudioViewModel: ScannerStudioViewModel,
+    watermarkRemoverViewModel: WatermarkRemoverViewModel,
     onSendUrlToDownloader: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -436,6 +437,20 @@ fun StudioScreen(
                     modifier = Modifier.weight(1f),
                 )
             }
+        } else if (activeTool == StudioToolId.WATERMARK_REMOVER) {
+            Column(modifier = Modifier.fillMaxSize().background(StudioSnow)) {
+                Box(modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    ToolWorkspaceHeader(
+                        title = tr(activeTool.title),
+                        subtitle = tr(activeTool.subtitle),
+                        onBack = { viewModel.openTool(null) },
+                    )
+                }
+                WatermarkRemoverScreen(
+                    viewModel = watermarkRemoverViewModel,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         } else {
             Box(
                 modifier = Modifier
@@ -445,9 +460,6 @@ fun StudioScreen(
             ) {
                 if (activeTool == null) {
                     ProLabHubGrid(
-                        isUpdatingEngine = state.isUpdatingEngine,
-                        engineUpdateResult = state.engineUpdateResult,
-                        onUpdateEngine = viewModel::updateDownloadEngine,
                         onSelectTool = viewModel::openTool,
                         modifier = Modifier
                             .fillMaxSize()
@@ -599,7 +611,8 @@ fun StudioScreen(
                         StudioToolId.CAPTIONS_STUDIO,
                         StudioToolId.VIDEO_BG_REMOVER,
                         StudioToolId.AUDIO_STEM_DENOISE,
-                        StudioToolId.SCANNER_STUDIO -> Unit
+                        StudioToolId.SCANNER_STUDIO,
+                        StudioToolId.WATERMARK_REMOVER -> Unit
                     }
                 }
             }
@@ -611,9 +624,6 @@ fun StudioScreen(
 
 @Composable
 private fun ProLabHubGrid(
-    isUpdatingEngine: Boolean,
-    engineUpdateResult: EngineUpdateResult?,
-    onUpdateEngine: () -> Unit,
     onSelectTool: (StudioToolId) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -632,7 +642,8 @@ private fun ProLabHubGrid(
             it == StudioToolId.IMAGE_STUDIO ||
             it == StudioToolId.VIDEO_BG_REMOVER ||
             it == StudioToolId.AUDIO_STEM_DENOISE ||
-            it == StudioToolId.SCANNER_STUDIO
+            it == StudioToolId.SCANNER_STUDIO ||
+            it == StudioToolId.WATERMARK_REMOVER
     }
     val rows = tools.chunked(2)
 
@@ -699,12 +710,17 @@ private fun ProLabHubGrid(
             )
         }
 
-        // Media Engine Updater Card (yt-dlp Nightly Channel)
+        // Featured Hero Tool: Zero-Quality-Loss AI & Video Watermark Remover
         item {
-            EngineUpdaterCard(
-                isUpdating = isUpdatingEngine,
-                result = engineUpdateResult,
-                onUpdateClick = onUpdateEngine,
+            FeaturedProToolBanner(
+                tool = StudioToolId.WATERMARK_REMOVER,
+                icon = Icons.Outlined.AutoFixHigh,
+                badge = "ZERO QUALITY LOSS",
+                description = "Upload any video or image (Gemini, Google Flow, Veo, Sora, Kling) and erase watermarks cleanly at 100% original quality.",
+                accent = ClipperEmerald,
+                softBg = ClipperEmeraldSoft,
+                buttonTag = "studio_open_watermark_remover_button",
+                onClick = { onSelectTool(StudioToolId.WATERMARK_REMOVER) },
             )
         }
 
@@ -714,7 +730,7 @@ private fun ProLabHubGrid(
                 tool = StudioToolId.LOCAL_ASSISTANT,
                 icon = Icons.Outlined.Psychology,
                 badge = "REAL ONNX AI",
-                description = "Download real local ONNX models (Flan-T5, SmolLM2, Qwen2.5), click Activate & automate Downloader, Unshortener & Web Fetcher.",
+                description = "Download task-specific local ONNX specialists (Qwen2.5, DeepSeek-R1, Coder, DistilBART), tap Activate & automate every screen.",
                 accent = ClipperIndigo,
                 softBg = ClipperIndigoSoft,
                 buttonTag = "studio_open_local_assistant_button",
@@ -1390,113 +1406,8 @@ private fun toolVisualMeta(tool: StudioToolId): Triple<ImageVector, Color, Color
     StudioToolId.VIDEO_BG_REMOVER -> Triple(Icons.Outlined.AutoFixHigh, ClipperMagenta, ClipperMagentaSoft)
     StudioToolId.AUDIO_STEM_DENOISE -> Triple(Icons.Outlined.Equalizer, ClipperEmerald, ClipperEmeraldSoft)
     StudioToolId.SCANNER_STUDIO -> Triple(Icons.Outlined.QrCodeScanner, ClipperCyan, ClipperCyanSoft)
+    StudioToolId.WATERMARK_REMOVER -> Triple(Icons.Outlined.AutoFixHigh, ClipperEmerald, ClipperEmeraldSoft)
 }
 
-@Composable
-private fun EngineUpdaterCard(
-    isUpdating: Boolean,
-    result: EngineUpdateResult?,
-    onUpdateClick: () -> Unit,
-) {
-    StudioCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ClipperIndigoSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.SystemUpdateAlt,
-                        contentDescription = null,
-                        tint = ClipperIndigo,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Media Engine Updater",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = InkObsidian,
-                    )
-                    Text(
-                        text = "yt-dlp Nightly Channel • Fixes extractor changes",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = InkSlate,
-                    )
-                }
-            }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Button(
-                onClick = onUpdateClick,
-                enabled = !isUpdating,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ClipperIndigo,
-                    contentColor = StudioWhite,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier.testTag("pro_lab_update_engine_button"),
-            ) {
-                if (isUpdating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        color = StudioWhite,
-                        strokeWidth = 2.dp,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Updating...")
-                } else {
-                    Text("Update Engine")
-                }
-            }
-        }
-
-        result?.let { res ->
-            val (bg, fg, icon) = when (res.outcome) {
-                EngineUpdateOutcome.DONE -> Triple(ClipperEmeraldSoft, ClipperEmerald, Icons.Outlined.CheckCircle)
-                EngineUpdateOutcome.ALREADY_UP_TO_DATE -> Triple(ClipperCyanSoft, ClipperCyan, Icons.Outlined.CheckCircle)
-                EngineUpdateOutcome.ERROR -> Triple(ClipperRoseSoft, ClipperRose, Icons.Outlined.ErrorOutline)
-            }
-            Surface(
-                color = bg,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(0.75.dp, fg.copy(alpha = 0.25f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("pro_lab_engine_status_banner"),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = fg,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = res.message,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
-                        color = InkObsidian,
-                    )
-                }
-            }
-        }
-    }
-}
 

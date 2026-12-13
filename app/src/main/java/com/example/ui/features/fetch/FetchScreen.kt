@@ -47,6 +47,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Clear
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -107,6 +109,8 @@ import com.example.R
 import com.example.core.ads.AdMobConfig
 import com.example.core.ads.AdMobManager
 import com.example.core.i18n.tr
+import com.example.core.media.EngineUpdateOutcome
+import com.example.core.media.EngineUpdateResult
 import com.example.core.media.FetchWorkspaceMode
 import com.example.core.media.MediaQualityOption
 import com.example.core.media.MediaStoreSaver
@@ -150,6 +154,7 @@ fun FetchScreen(
     modifier: Modifier = Modifier,
     onOpenInSongDetector: ((String) -> Unit)? = null,
     onOpenLocalAssistant: (() -> Unit)? = null,
+    onOpenWatermarkRemover: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val clipboard = LocalClipboardManager.current
@@ -199,6 +204,17 @@ fun FetchScreen(
                 )
             }
 
+            // Top yt-dlp Engine Updater with Update Recommendation
+            item {
+                YtDlpTopUpdaterCard(
+                    isUpdating = state.isUpdatingEngine,
+                    isRecommended = state.isEngineUpdateRecommended,
+                    lastUpdatedAtMs = state.engineLastUpdatedAtMs,
+                    result = state.engineUpdateResult,
+                    onUpdateClick = viewModel::updateYtDlpEngine,
+                )
+            }
+
             item {
                 com.example.ui.components.ActiveAssistantRightHandCard(
                     pageSource = com.example.core.assistant.WorkflowEventSource.FETCHER,
@@ -210,12 +226,12 @@ fun FetchScreen(
                 )
             }
 
-            // Mode Switcher: Single URL vs Batch Queue (+ Session Cookies badge)
+            // Mode Switcher: Single URL vs Batch Queue (+ Quick Watermark Remover shortcut)
             item {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     ChoicePill(
                         text = tr("Single URL"),
@@ -237,6 +253,15 @@ fun FetchScreen(
                         icon = Icons.Outlined.QueueMusic,
                         tag = "fetch_mode_batch",
                     )
+                    if (onOpenWatermarkRemover != null) {
+                        ChoicePill(
+                            text = tr("Watermark Remover"),
+                            selected = false,
+                            onClick = onOpenWatermarkRemover,
+                            icon = Icons.Outlined.AutoFixHigh,
+                            tag = "fetch_open_watermark_remover_button",
+                        )
+                    }
                 }
             }
 
@@ -1598,10 +1623,166 @@ private fun InlineAudioAndSongInspectorPanel(
     }
 }
 
+@Composable
+private fun YtDlpTopUpdaterCard(
+    isUpdating: Boolean,
+    isRecommended: Boolean,
+    lastUpdatedAtMs: Long,
+    result: EngineUpdateResult?,
+    onUpdateClick: () -> Unit,
+) {
+    val accentColor = if (isRecommended) ClipperIndigo else ClipperEmerald
+    val cardBg = if (isRecommended) ClipperIndigoSoft.copy(alpha = 0.52f) else StudioWhite
+    val borderCol = if (isRecommended) ClipperIndigo.copy(alpha = 0.30f) else StudioBorder
+
+    StudioCard(
+        containerColor = cardBg,
+        borderColor = borderCol,
+        modifier = Modifier.testTag("fetch_ytdlp_updater_card"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isRecommended) ClipperIndigoSoft else ClipperEmeraldSoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SystemUpdateAlt,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = tr("yt-dlp Engine"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = InkObsidian,
+                        )
+                        Surface(
+                            color = if (isRecommended) ClipperAmberSoft else ClipperEmeraldSoft,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(
+                                0.75.dp,
+                                (if (isRecommended) ClipperAmber else ClipperEmerald).copy(alpha = 0.45f),
+                            ),
+                            modifier = Modifier.testTag("fetch_ytdlp_recommendation_badge"),
+                        ) {
+                            Text(
+                                text = if (isRecommended) tr("UPDATE RECOMMENDED") else tr("UP TO DATE"),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isRecommended) ClipperAmber else ClipperEmerald,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isRecommended) {
+                            tr("Recommended: Update yt-dlp Nightly so YouTube, Reels & TikTok downloads stay fast and error-free.")
+                        } else if (lastUpdatedAtMs > 0L) {
+                            val minsAgo = ((System.currentTimeMillis() - lastUpdatedAtMs) / 60_000L).coerceAtLeast(0L)
+                            if (minsAgo < 60L) {
+                                tr("yt-dlp Nightly is up to date • Checked just now")
+                            } else {
+                                tr("yt-dlp Nightly is up to date • Tap anytime to check for newer fixes")
+                            }
+                        } else {
+                            tr("yt-dlp Nightly Channel • Keeps all site extractors working")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSlate,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Button(
+                onClick = onUpdateClick,
+                enabled = !isUpdating,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accentColor,
+                    contentColor = StudioWhite,
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("fetch_update_engine_button"),
+            ) {
+                if (isUpdating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(15.dp),
+                        color = StudioWhite,
+                        strokeWidth = 2.dp,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(tr("Updating..."), maxLines = 1)
+                } else {
+                    Text(tr("Update yt-dlp"), maxLines = 1)
+                }
+            }
+        }
+
+        result?.let { res ->
+            val (bg, fg, icon) = when (res.outcome) {
+                EngineUpdateOutcome.DONE -> Triple(ClipperEmeraldSoft, ClipperEmerald, Icons.Outlined.CheckCircle)
+                EngineUpdateOutcome.ALREADY_UP_TO_DATE -> Triple(ClipperCyanSoft, ClipperCyan, Icons.Outlined.CheckCircle)
+                EngineUpdateOutcome.ERROR -> Triple(ClipperRoseSoft, ClipperRose, Icons.Outlined.ErrorOutline)
+            }
+            Surface(
+                color = bg,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(0.75.dp, fg.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("fetch_engine_status_banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = fg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = res.message,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono),
+                        color = InkObsidian,
+                    )
+                }
+            }
+        }
+    }
+}
+
 private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
 }
+
 
 
